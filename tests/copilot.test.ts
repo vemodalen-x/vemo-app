@@ -5,6 +5,9 @@ import defaults from '../app/copilot/default-index.json';
 import {analyzePixels,parseCloudNotes,sceneChange} from '../app/copilot/features';
 import {buildThemes,rankReferences,recommendPlans,validCrop,type ReferenceEntry} from '../app/copilot/recommend';
 import {vision} from '../worker/vision';
+import {rankFromInspiration,type InspirationBoard} from '../app/luts/inspiration';
+import {profilePixels} from '../app/luts/recommend';
+import {suitableReferences} from '../app/copilot/reference-ranking';
 
 const references=defaults as ReferenceEntry[];
 const feature=references[0].features;
@@ -57,6 +60,51 @@ test('personal learning changes rank while exploration retains the same catalog'
   assert.ok(personalized.findIndex(result=>result.entry.id===option.id)<1);
   const explore=rankReferences(feature,references,'explore',{});
   assert.equal(explore.length,balanced.length);
+});
+
+test('automatic references reject a night and daylight mismatch, even with strong preference',()=>{
+  const daylight={...feature,color:{...feature.color,mean:.66,histogram:[0,0,.01,.03,.01,.02,.08,.13,.27,.21,.16,.08]}};
+  const night={...feature,color:{...feature.color,mean:.22,histogram:[.2,.22,.18,.13,.15,.08,.02,.01,.01,0,0,0]}};
+  const own={...references[0],id:'own-night',hash:'own-night',boardId:'personal',features:night};
+  const backup={...references[1],features:daylight};
+  const ranked=rankReferences(daylight,[own,backup],'personal',{'reference:own-night':24});
+  assert.equal(ranked[0].entry.id,backup.id);
+  assert.equal(ranked.find(item=>item.entry.id===own.id)?.incompatibleLight,true);
+  assert.deepEqual(suitableReferences(ranked,false).map(x=>x.entry.id),[backup.id]);
+  assert.ok(recommendPlans(daylight,[own,backup],'personal',{}).every(item=>item.reference?.id===backup.id));
+  assert.ok(recommendPlans(daylight,[own],'balanced',{}).every(item=>item.reference===undefined));
+  const locked=recommendPlans(daylight,[own],'balanced',{},undefined,true);
+  assert.ok(locked.length>0&&locked.every(item=>item.reference?.id===own.id&&item.filterReason.includes('按当前光线')));
+  const compatible={...own,features:daylight};
+  assert.ok(recommendPlans(daylight,[compatible,backup],'balanced',{}).every(item=>item.reference?.id===own.id));
+});
+
+test('confirmed topic terms boost close references without penalizing partial annotations',()=>{
+  const a={...references[0],id:'a'};
+  const b={...references[0],id:'b',cloud:{scene:'港湾落日蓝调',subject:'海岸小船',lighting:'低光',style:'电影感',composition:'居中',tags:['海岸','蓝调'],preferred:[]}};
+  const source={...b.cloud,scene:'日落时的港湾蓝调',subject:'停在海岸的小船'};
+  const ranked=rankReferences(feature,[a,b],'balanced',{},source);
+  assert.equal(ranked[0].entry.id,'b');
+  assert.ok(ranked[0].reasons.includes('题材标签有重合'));
+  assert.equal(rankReferences(feature,[a,b],'balanced',{})[0].score,ranked[1].score);
+});
+
+test('crop plans choose distinct close references when the library has alternatives',()=>{
+  const entries=Array.from({length:3},(_,i)=>({...references[0],id:'entry-'+i,hash:'hash-'+i,boardId:'board-'+i}));
+  const plans=recommendPlans(feature,entries,'balanced',{});
+  assert.equal(new Set(plans.map(item=>item.reference?.id)).size,3);
+});
+
+test('workbench falls back to default inspiration while preserving a pinned short list',()=>{
+  const pixels=(values:[number,number,number])=>({width:16,data:Uint8ClampedArray.from({length:16*16*4},(_,i)=>i%4===3?255:values[i%4]+(i%32))});
+  const source=pixels([160,170,182]);
+  const bright=profilePixels(source);
+  const night=profilePixels(pixels([0,0,1]));
+  const own:InspirationBoard={id:'personal',name:'暗调',photos:[{id:'night',name:'夜景',thumbnail:'night',profile:night}]};
+  const standard:InspirationBoard={id:'default-lab',name:'日间',scene:bright,photos:[{id:'light',name:'通透',thumbnail:'day',profile:bright}]};
+  assert.equal(rankFromInspiration(source,[own,standard],null).match?.board.id,standard.id);
+  assert.equal(rankFromInspiration(source,[own,standard],own.id).match?.board.id,own.id);
+  assert.equal(rankFromInspiration(source,[own],null).adaptive,true);
 });
 
 test('uniform frames remain uncertain and motion signature reacts to geometric changes',()=>{

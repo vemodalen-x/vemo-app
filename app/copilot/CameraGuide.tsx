@@ -20,7 +20,7 @@ export default function CameraGuide({video,screen,active,paused,mirrored,entries
   const [selectedPlan,setSelectedPlan]=useState<string|null>(null);
   const [limited,setLimited]=useState(false);
   const [guides,setGuides]=useState(true);
-  const [locked,setLocked]=useState(!!selection.reference);
+  const fixed=selection.reference?entries.find(item=>item.id===selection.reference):undefined;
   const suspended=useRef(paused);
   useEffect(()=>{suspended.current=paused;},[paused]);
   useEffect(()=>{
@@ -76,10 +76,9 @@ export default function CameraGuide({video,screen,active,paused,mirrored,entries
     const theme=themes.find(item=>item.id===selection.theme);
     const available=theme?entries.filter(item=>theme.members.includes(item.id))
       :selection.theme?.startsWith('board:')?entries.filter(item=>'board:'+item.boardId===selection.theme):entries;
-    const fixed=locked?entries.find(item=>item.id===selection.reference):undefined;
     return fixed?[fixed]:available;
-  },[themes,entries,selection,locked]);
-  const plans=useMemo(()=>features?recommendPlans(features,scoped,selection.strategy,preference):[],[features,scoped,selection.strategy,preference]);
+  },[themes,entries,selection.theme,fixed]);
+  const plans=useMemo(()=>features?recommendPlans(features,scoped,selection.strategy,preference,undefined,!!fixed):[],[features,scoped,selection.strategy,preference,fixed]);
   const current=plans.find(item=>item.id===selectedPlan)??plans[0];
   const ref=current?.reference??scoped.find(item=>item.id===selection.reference);
   useEffect(()=>{onGuide(active?current:undefined);return()=>onGuide(undefined);},[active,current,onGuide]);
@@ -89,17 +88,17 @@ export default function CameraGuide({video,screen,active,paused,mirrored,entries
       <div className="thirds-grid"/>
       {box&&box.w*box.h<.98&&<span className="camera-guide-box" style={{left:(mirrored?1-box.x-box.w:box.x)*100+'%',top:box.y*100+'%',width:box.w*100+'%',height:box.h*100+'%'}}/>}
     </div>,screen.current)}
-    <div className="copilot-theme-bar"><label>灵感主题<select value={selection.theme??''} onChange={event=>{setLocked(false);onSelection({...selection,theme:event.target.value||undefined,reference:undefined});}}>
+    <div className="copilot-theme-bar"><label>灵感主题<select value={selection.theme??''} onChange={event=>{onSelection({...selection,theme:event.target.value||undefined,reference:undefined});}}>
       <option value="">全部参考</option>{themes.map(theme=><option key={theme.id} value={theme.id}>{theme.name}</option>)}</select></label>
       <label>推荐策略<select value={selection.strategy} onChange={event=>onSelection({...selection,strategy:event.target.value as Strategy})}>
         <option value="personal">个人风格</option><option value="balanced">平衡推荐</option><option value="explore">审美探索</option></select></label></div>
     <div className="inspiration-controls"><button type="button" aria-pressed={guides} onClick={()=>setGuides(!guides)}>构图辅助线</button>
-      {ref&&<button type="button" aria-pressed={locked} onClick={()=>{setLocked(!locked);onSelection({...selection,reference:locked?undefined:ref.id});}}>{locked?'解锁参考':'锁定参考'}</button>}</div>
+      {ref&&<button type="button" aria-pressed={!!fixed} onClick={()=>onSelection({...selection,reference:fixed?undefined:ref.id})}>{fixed?'解锁参考':'锁定参考'}</button>}</div>
     <p className="copilot-live-tip">{limited?'构图分析已减速或暂停。取景与拍照可继续。':features?framingAdvice(features):'取景稳定后会给出构图建议。'}</p>
     {!!plans.length&&<div className="copilot-plan-list" role="group" aria-label="取景构图">
       {plans.map(item=><button type="button" className="secondary" aria-pressed={current.id===item.id} key={item.id} onClick={()=>setSelectedPlan(item.id)}><strong>{item.kind}</strong><span>{item.ratio}</span></button>)}
     </div>}
-    {ref&&<div className="copilot-evidence"><img src={ref.thumbnail} alt="外拍灵感参考"/><div><strong>{ref.boardName}</strong><p>{ref.name} · 借鉴{ref.features.composition.tags[0]}和{ref.features.style[0]}</p></div></div>}
+    {ref&&<div className="copilot-evidence"><img src={ref.thumbnail} alt="外拍灵感参考"/><div><strong>{ref.boardName}</strong><p>{ref.name}{current?.referenceReason?' · '+current.referenceReason:''}</p></div></div>}
     {current&&<><p className="copilot-live-tip">{current.advice}<br/>推荐影调 · {current.filterReason}</p><button className="secondary" type="button" onClick={()=>onLook(current.lookId)}>试用 {recipes.find(look=>look.id===current.lookId)?.name??'建议滤镜'}</button></>}
   </section>;
 }

@@ -1,12 +1,14 @@
 import {recipes} from '../film';
 import type {CloudNotes,CropBox,PhotoFeatures} from './features';
+import {preferenceBonus, rankReferences, referenceForCrop, suitableReferences, type RankedReference} from './reference-ranking';
+export {rankReferences} from './reference-ranking';
 
 export type Strategy='personal'|'balanced'|'explore';
 export type ReferenceEntry={id:string;hash:string;name:string;thumbnail:string;preview?:string;boardId:string;boardName:string;sourceUrl?:string;features:PhotoFeatures;cloud?:CloudNotes};
 export type Theme={id:string;name:string;kind:'光色'|'构图'|'题材';members:string[]};
 export type ThemeEdit={name?:string;include?:string[];exclude?:string[]};
 export type Preference=Record<string,number>;
-export type Plan={id:string;kind:string;ratio:string;aspect:number;box:CropBox;retention:number;fit:number;advice:string;lookId:string;filterReason:string;reference?:ReferenceEntry};
+export type Plan={id:string;kind:string;ratio:string;aspect:number;box:CropBox;retention:number;fit:number;advice:string;lookId:string;filterReason:string;reference?:ReferenceEntry;referenceReason?:string};
 const clip=(n:number,lo=0,hi=1)=>Math.min(hi,Math.max(lo,n));
 const tagsDistance=(a:string[],b:string[])=>{
   const unique=new Set([...a,...b]);
@@ -58,21 +60,6 @@ export function buildThemes(entries:ReferenceEntry[],edits:Record<string,ThemeEd
   }).filter(theme=>theme.members.length);
 }
 
-function bonus(preference:Preference,key:string){return clip(Math.log1p(preference[key]??0)/4,0,.6);}
-
-export function rankReferences(source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,thermal?:CloudNotes){
-  const preferenceWeight=strategy==='personal'?.32:strategy==='balanced'?.14:0;
-  return entries.map(entry=>{
-    const a=entry.features;
-    const semantic=thermal&&entry.cloud?tagsDistance([...thermal.tags,thermal.scene],[...entry.cloud.tags,entry.cloud.scene])*.22:0;
-    const relevance=1-.37*compositionDistance(source,a)-.32*colorDistance(source,a)
-      -.12*tagsDistance(source.style,a.style)-.07*tagsDistance(source.semantic,a.semantic)-semantic;
-    const taste=bonus(preference,'reference:'+entry.id)+.25*a.style.reduce((sum,tag)=>sum+bonus(preference,'style:'+tag),0);
-    const distance=colorDistance(source,a);
-    return {entry,score:relevance+preferenceWeight*taste+(strategy==='explore'?.17*clip((distance-.07)*3,0,1):0)};
-  }).sort((a,b)=>b.score-a.score||a.entry.id.localeCompare(b.entry.id));
-}
-
 function visibleFocus(box:CropBox,focus:CropBox){
   const w=Math.max(0,Math.min(box.x+box.w,focus.x+focus.w)-Math.max(box.x,focus.x));
   const h=Math.max(0,Math.min(box.y+box.h,focus.y+focus.h)-Math.max(box.y,focus.y));
@@ -95,18 +82,37 @@ function placeCrop(source:PhotoFeatures,aspect:number,anchor:[number,number]):Cr
   return {x:position(cx,focus.x,w,focus.w,anchor[0]),y:position(cy,focus.y,h,focus.h,anchor[1]),w,h};
 }
 
-function tone(source:PhotoFeatures,ref:ReferenceEntry|undefined,preference:Preference,strategy:Strategy){
-  const c=source.color,r=ref?.features.color??c;
-  const preferred=c.mean<.36?'blue-afterglow':r.mean>.64?'ivory-day':r.warmth>.05?'amber-grain':source.semantic.includes('绿色区域')?'leaflight':'noon-in-color';
-  const pool=[preferred,'neutral','nordic','warm','mono',c.mean<.40?'neon-diary':'cream-editorial'];
-  const variants=pool.map((id,i)=>({id,score:.78-i*.09+(strategy==='explore'&&i===3?.30:0)
-    +(strategy==='personal'?.38:.17)*bonus(preference,'look:'+id)})).sort((a,b)=>b.score-a.score);
-  const chosen=variants.find(x=>recipes.some(recipe=>recipe.id===x.id))?.id??'neutral';
-  return {lookId:chosen,filterReason:c.mean<.36?'保住暗部质感和点光源层次':r.warmth>.05?'沿用参考的暖亮部，克制整体偏黄':r.mean>.64?'保持明亮中间调和柔和过渡':'保留中性色和原有明暗关系'};
+function tone(source:PhotoFeatures,match:RankedReference|undefined,preference:Preference,strategy:Strategy){
+  const color=source.color;
+  const target=match&&!match.incompatibleLight?match.entry.features.color:color;
+  const dark=color.mean<.36;
+  const soft=target.contrast<.16;
+  const preferred=dark?'blue-afterglow':target.mean>.64?'ivory-day':target.warmth>.065?'amber-grain'
+    :source.semantic.includes('绿色区域')?'leaflight':soft?'cream-editorial':'noon-in-color';
+  const score=(id:string,base:number)=>({id,score:base+(strategy==='personal'?.145:strategy==='balanced'?.055:0)*preferenceBonus(preference,'look:'+id)});
+  const details:Record<string,string>={
+    'blue-afterglow':'保留暗部层次，让冷蓝和原有光源分开',
+    'ivory-day':'维持明亮中间调与柔和的高光过渡',
+    'amber-grain':'借鉴暖亮部，让画面更暖而不过黄',
+    'leaflight':'沿用已有绿意，保留受光和阴影的层次',
+    'cream-editorial':'让明暗过渡柔和，维持克制的饱和度',
+    'noon-in-color':'保留中性色和原有明暗关系',
+    'neutral':'优先保留原图光线、色彩和暗部细节',
+    'nordic':'弱化暖色，保留较为清冷的中间调',
+    'warm':'给高光增加温和暖意，保留已有反差',
+  };
+  const alternatives=[score(preferred,.88),score('neutral',.77)];
+  if(!dark&&!match?.incompatibleLight){
+    if(target.warmth>.025)alternatives.push(score('warm',strategy==='explore'?.93:.76));
+    if(target.warmth<.015)alternatives.push(score('nordic',strategy==='explore'?.93:.76));
+  }
+  const choice=alternatives.sort((a,b)=>b.score-a.score).find(item=>recipes.some(look=>look.id===item.id));
+  const lookId=choice?.id??'neutral';
+  return {lookId,filterReason:match?.incompatibleLight?'参考的明暗跨度较大，影调按当前光线推荐':details[lookId]};
 }
 
-export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,cloud?:CloudNotes):Plan[]{
-  const references=rankReferences(source,entries,strategy,preference,cloud).map(item=>item.entry);
+export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,cloud?:CloudNotes,locked=false):Plan[]{
+  const references=suitableReferences(rankReferences(source,entries,strategy,preference,cloud),locked);
   const original=source.aspect;
   const [cx,cy]=dims(source.composition.focus);
   const align:[number,number]=[cx<.5?1/3:2/3,cy<.5?1/3:2/3];
@@ -123,7 +129,7 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
     if(!validCrop(box)||retention<(source.composition.confidence>.23?.94:.82))return [];
     const fit=.47*retention+.14*(box.w*box.h)+.15*(candidate.id.startsWith('frame')?1:.4)
       +.1*(source.composition.symmetry>.65&&candidate.id==='context'?1:.6)
-      +(strategy==='personal'?.13:.05)*bonus(preference,'crop:'+candidate.kind);
+      +(strategy==='personal'?.13:.05)*preferenceBonus(preference,'crop:'+candidate.kind)*.6;
     return [{...candidate,box,retention,fit}];
   });
   const selected:typeof filtered=[];
@@ -137,10 +143,17 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
   };
   if(ranked[0])selected.push(ranked[0]);
   addDiverse(.155);addDiverse(.07);addDiverse(.035);
-  return selected.map((item,i)=>{
-    const reference=references[i]??references[0];
+  const used:RankedReference[]=[];
+  const hasPersonal=entries.some(entry=>!entry.boardId.startsWith('default-'));
+  return selected.map(item=>{
+    const match=referenceForCrop(references,source,item.box,item.aspect,used);
+    if(match)used.push(match);
+    const reference=match?.entry;
+    const fallback=hasPersonal&&reference?.boardId.startsWith('default-')&&!locked;
+    const referenceReason=match?.incompatibleLight?'沿用锁定参考的构图，影调按现场光线选择'
+      :match?[...(fallback?['默认灵感补位']:[]),...match.reasons.slice(0,2)].join(' · ')||undefined:undefined;
     const advice=source.composition.confidence<.12?'视觉重心不够明确，先检查主体与画面四边的关系。':item.advice;
-    return {...item,advice,reference,...tone(source,reference,preference,strategy)};
+    return {...item,advice,reference,referenceReason,...tone(source,match,preference,strategy)};
   }).sort((a,b)=>{
     const weight=(id:string)=>{const i=cloud?.preferred.indexOf(id)??-1;return i<0?0:(3-i)*.028;};
     return b.fit+weight(b.id)-a.fit-weight(a.id);

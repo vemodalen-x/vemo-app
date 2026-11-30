@@ -1,4 +1,5 @@
 import {adaptiveRecipe, type Recipe} from '../film';
+import {conflictingLight} from './light-fit';
 import {profilePixels, rankAgainstTargets, referenceDistance, type LookProfile, type RecommendationPixels, type RankedLooks, type ReferenceTarget} from './recommend';
 
 export type InspirationPhoto = {
@@ -23,6 +24,7 @@ export type InspirationMatch = {
   board: InspirationBoard;
   photos: InspirationPhoto[];
   relevance: number;
+  reason: string;
 };
 
 type Candidate = InspirationMatch & {target: ReferenceTarget};
@@ -40,30 +42,52 @@ function sceneDistance(source: LookProfile, example: LookProfile) {
     + .10 * limit(source.lamps-example.lamps,.42);
 }
 
+function matchesLight(source: LookProfile, reference: LookProfile) {
+  return !conflictingLight(source.quantiles[1], source.support[0], reference.quantiles[1], reference.support[0]);
+}
+
+function describeMatch(source: LookProfile, anchor: LookProfile, intentional: boolean) {
+  if (intentional) return '按指定灵感组匹配，优先保留原图高光与暗部细节';
+  if (Math.abs(source.quantiles[1] - anchor.quantiles[1]) < .15) return '画面亮度接近，已试算可用滤镜';
+  return '整体亮度有差异，优先借鉴冷暖和局部层次';
+}
+
 function candidates(source: LookProfile, boards: InspirationBoard[], pinned: string | null) {
-  const shortlisted = boards.filter(board => board.photos.length && (!pinned || pinned === board.id)).map(board => {
-    const examples = board.photos.map(photo => ({
-      photo, distance: sceneDistance(source,board.scene ?? photo.profile)
-    })).sort((a,b) => a.distance - b.distance);
-    return {board,examples,distance:examples[0].distance};
-  }).sort((a,b) => a.distance - b.distance).slice(0,3);
-  return shortlisted.flatMap(({board, examples}) => {
+  const available = boards.filter(board => board.photos.length && (!pinned || pinned === board.id)).flatMap(board => {
+    const seen = new Set<string>();
+    const examples = board.photos.flatMap(photo => {
+      const key = photo.contentHash ?? photo.id;
+      if (seen.has(key)) return [];
+      seen.add(key);
+      const anchor = board.scene ?? photo.profile;
+      if (!pinned && !matchesLight(source, anchor)) return [];
+      return [{photo, anchor, distance: sceneDistance(source,anchor)}];
+    }).sort((a,b) => a.distance - b.distance);
+    return examples.length ? [{board,examples,distance:examples[0].distance}] : [];
+  }).sort((a,b) => a.distance - b.distance);
+
+  // Keep candidates from both catalogues in the same render pass. One weak
+  // personal board can no longer prevent the matching default scene being scored.
+  const defaultBoards = available.filter(item => item.board.scene);
+  const preferred = pinned ? available : [...available.filter(item => !item.board.scene).slice(0,3), ...defaultBoards.slice(0,2)];
+  return preferred.flatMap(({board,examples}) => {
     if (board.scene) {
-      // Default style variants have the same original composition, so score
-      // them independently. Averaging them would erase their different looks.
-      return examples.map(({photo,distance}) => ({
-        board, photos:[photo], relevance:1-distance, target:[{profile:photo.profile,weight:1,family:photo.family}]
+      const pool = examples.length <= 4 || board === defaultBoards[0]?.board
+        ? examples : examples.map(example => ({...example, proximity:referenceDistance(source,example.photo.profile,source)}))
+            .sort((a,b) => a.proximity-b.proximity).slice(0,3);
+      // Default variants share one scene but represent separate looks.
+      return pool.map(({photo,anchor,distance}) => ({
+        board,photos:[photo],relevance:1-distance,reason:describeMatch(source,anchor,!!pinned),
+        target:[{profile:photo.profile,weight:1,family:photo.family}],
       }));
     }
     return examples.slice(0,3).map(anchor => {
-      const cluster = [anchor, ...examples.filter(other =>
-        other !== anchor && other.distance < anchor.distance + .08
-        && referenceDistance(other.photo.profile, anchor.photo.profile, source) < .078
-      ).slice(0,2)];
+      const cluster = [anchor, ...examples.filter(other => other !== anchor && other.distance < anchor.distance + .08
+        && referenceDistance(other.photo.profile,anchor.photo.profile,source) < .078).slice(0,2)];
       return {
-        board, photos:cluster.map(item => item.photo),
-        relevance: 1 - cluster.reduce((sum,item) => sum+item.distance,0) / cluster.length,
-        target:cluster.map((item,index) => ({profile:item.photo.profile,weight:index === 0 ? 1 : .65}))
+        board,photos:cluster.map(item => item.photo),reason:describeMatch(source,anchor.anchor,!!pinned),
+        relevance:1-cluster.reduce((sum,item) => sum+item.distance,0)/cluster.length,
+        target:cluster.map((item,index) => ({profile:item.photo.profile,weight:index === 0 ? 1 : .65})),
       };
     });
   });
@@ -97,7 +121,12 @@ function chooseCandidate(available: Candidate[], ranks: RankedLooks[], intention
       score: .58*candidate.relevance - 2.35*result.distance - result.penalty + .43*result.improvement
         + .008*(candidate.photos.length-1)}];
   });
-  return valid.sort((a,b) => b.score-a.score)[0];
+  const ranked = valid.sort((a,b) => b.score-a.score);
+  if (intentional) return ranked[0];
+  const personal = ranked.find(item => !item.candidate.board.scene);
+  const defaultMatch = ranked.find(item => item.candidate.board.scene);
+  if (personal && (!defaultMatch || personal.score >= defaultMatch.score - .045)) return personal;
+  return defaultMatch ?? personal;
 }
 
 export function rankFromInspiration(input: RecommendationPixels, boards: InspirationBoard[], pinned: string | null) {
@@ -105,7 +134,10 @@ export function rankFromInspiration(input: RecommendationPixels, boards: Inspira
   const available = candidates(source,boards,pinned);
   const ranked = rankAgainstTargets(input,[...available.map(entry => entry.target), []]);
   const selected = chooseCandidate(available, ranked, !!pinned);
-  if (selected) return { ...selected.result, match: selected.candidate as InspirationMatch, adaptive: false };
+  if (selected) {
+    const {board,photos,relevance,reason}=selected.candidate;
+    return {...selected.result,match:{board,photos,relevance,reason},adaptive:false};
+  }
   const fresh = rankAgainstTargets(input,[[]],[customizedLook(source)])[0].options[0];
   return {...ranked[ranked.length-1], match:null, adaptive:true, close:false,
     options:[{...fresh,detail:'根据原图生成，保留现有光线和层次'},...ranked[ranked.length-1].options.slice(0,3)]};

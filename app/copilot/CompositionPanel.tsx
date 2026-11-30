@@ -11,8 +11,8 @@ import {requestCloudNotes} from './cloud-client';
 import {cropPhoto} from './crop';
 import './copilot.css';
 
-export default function CompositionPanel({source,preview,original,name,references,preference,strategy,cloudAllowed,onUse,onDownload}: {
-  source:HTMLCanvasElement;preview:string;original:File|string;name:string;references:ReferenceEntry[];preference:Preference;
+export default function CompositionPanel({source,preview,original,name,references,lockedReference,preference,strategy,cloudAllowed,onUse,onDownload}: {
+  source:HTMLCanvasElement;preview:string;original:File|string;name:string;references:ReferenceEntry[];lockedReference?:string;preference:Preference;
   strategy:Strategy;cloudAllowed:boolean;onUse:(file:File,plan:Plan)=>void;onDownload:(file:File)=>void;
 }){
   const [features,setFeatures]=useState<PhotoFeatures|null>(null);
@@ -33,7 +33,11 @@ export default function CompositionPanel({source,preview,original,name,reference
     });else setStatus('这张照片暂时无法分析。');
     return()=>{current=false;analyzer.close();sampler.close();};
   },[source]);
-  const plans=useMemo(()=>features?recommendPlans(features,references,strategy,preference,cloud??undefined):[],[features,references,strategy,preference,cloud]);
+  const plans=useMemo(()=>{
+    if(!features)return [];
+    const fixed=references.find(entry=>entry.id===lockedReference);
+    return recommendPlans(features,fixed?[fixed]:references,strategy,preference,cloud??undefined,!!fixed);
+  },[features,references,lockedReference,strategy,preference,cloud]);
   const chosen=plans.find(plan=>plan.id===selection)??plans[0];
 
   async function review(){
@@ -83,7 +87,7 @@ export default function CompositionPanel({source,preview,original,name,reference
       <div className="copilot-detail"><p>{chosen.advice}</p><p>保留约 <strong>{Math.round(chosen.retention*100)}%</strong> 的显著区域 · {chosen.box.w*chosen.box.h>.84?'环境信息较多':'画面更聚焦'}。{features&&features.composition.confidence<.18?'请手动检查人物和画面边缘。':''}</p>
       <p>推荐影调 <strong>{recipes.find(look=>look.id===chosen.lookId)?.name??'自然通透'}</strong> · {chosen.filterReason}</p></div>
       <details className="copilot-cloud"><summary>查看裁剪参数</summary><p>x {chosen.box.x.toFixed(3)} · y {chosen.box.y.toFixed(3)} · w {chosen.box.w.toFixed(3)} · h {chosen.box.h.toFixed(3)} · 比例 {chosen.aspect.toFixed(3)}:1</p></details>
-      {chosen.reference&&<div className="copilot-evidence"><img src={chosen.reference.thumbnail} alt="灵感参考"/><div><strong>{chosen.reference.boardName}</strong><p>{chosen.reference.name} · {chosen.reference.features.composition.tags.slice(0,2).join('、')}</p>{chosen.reference.sourceUrl&&<a href={chosen.reference.sourceUrl} target="_blank" rel="noreferrer">作品来源</a>}</div></div>}
+      {chosen.reference&&<div className="copilot-evidence"><img src={chosen.reference.thumbnail} alt="灵感参考"/><div><strong>{chosen.reference.boardName}</strong><p>{chosen.reference.name}{chosen.referenceReason?' · '+chosen.referenceReason:''}</p>{chosen.reference.sourceUrl&&<a href={chosen.reference.sourceUrl} target="_blank" rel="noreferrer">作品来源</a>}</div></div>}
       <div className="dual"><button className="primary" type="button" disabled={busy==='crop'} onClick={()=>void apply(true)}>{busy==='crop'?'正在裁剪…':'用此构图继续调色'}</button><button className="secondary" type="button" disabled={busy==='crop'} onClick={()=>void apply(false)}>下载裁剪 JPG</button></div>
       {cloudAllowed&&<details className="copilot-cloud"><summary>用 Piksoart 复核构图</summary><p>主动确认后发送当前照片的缩小副本，用于理解主体、光线和构图。此操作可跳过。</p><button className="secondary" type="button" disabled={!!busy} onClick={()=>void review()}>{busy==='cloud'?'复核中…':'同意并复核这张照片'}</button>
         {cloud&&<div className="copilot-detail"><p>{cloud.scene} · {cloud.subject}</p><p>{cloud.lighting} · {cloud.style}</p><p>{cloud.composition}</p></div>}

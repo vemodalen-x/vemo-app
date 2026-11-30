@@ -110,7 +110,7 @@ export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect,i
         <button type="button" disabled={pending} onClick={()=>{setEditing(false);setError('');}}>取消</button>
       </div>
     </form> : <>
-      {!personal.length&&view==='personal'&&<div className="inspiration-empty"><FolderOpen size={24}/><p>这里还没有灵感组。新建后，自动推荐会优先检索你的照片。</p></div>}
+      {!personal.length&&view==='personal'&&<div className="inspiration-empty"><FolderOpen size={24}/><p>这里还没有灵感组。新建后，会优先采用与你当前照片匹配的灵感。</p></div>}
       <div className="inspiration-boards">
         {(view==='personal'?personal:defaults).map(board=><article className="inspiration-board" key={board.id}>
           <div className="inspiration-board-photos">{board.photos.slice(0,3).map(photo=>

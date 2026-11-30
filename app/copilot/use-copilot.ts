@@ -54,31 +54,34 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
     }).catch(()=>{if(!abort.signal.aborted)setCloudReady(false);});
     return()=>abort.abort();
   },[engaged,camera,flags.cloud,cloudReady]);
-  const favorites=useMemo(()=>personal.length?personal:initialReferences,[personal,initialReferences]);
-  const references=useMemo(()=>{
+  const own=useMemo(()=>{
     const boardIds=new Set((boards??[]).map(board=>board.id));
-    const accepted=favorites.filter(entry=>entry.boardId.startsWith('default-')||boardIds.has(entry.boardId));
-    return accepted.length?accepted:initialReferences;
-  },[boards,favorites,initialReferences]);
+    return personal.filter(entry=>boardIds.has(entry.boardId));
+  },[boards,personal]);
+  const libraryReferences=own.length?own:initialReferences;
+  const references=useMemo(()=>{
+    const personalHashes=new Set(own.map(entry=>entry.hash));
+    return [...own,...initialReferences.filter(entry=>!personalHashes.has(entry.hash))];
+  },[own,initialReferences]);
   useEffect(()=>{
-    if(!relevant||!references.length){setThemes([]);return;}
+    if(!relevant||!libraryReferences.length){setThemes([]);return;}
     if(camera)return;
     const abort=new AbortController();
-    void import('./theme-client').then(engine=>engine.analyzeThemes(references,edits,abort.signal)).then(values=>{
+    void import('./theme-client').then(engine=>engine.analyzeThemes(libraryReferences,edits,abort.signal)).then(values=>{
       if(!abort.signal.aborted)setThemes(values);
     }).catch(()=>{});
     return()=>abort.abort();
-  },[relevant,references,edits,camera]);
+  },[relevant,libraryReferences,edits,camera]);
   const availableThemes=useMemo(()=>{
-    if(themes.length)return themes;
+    if(themes.length&&!own.length&&!capture.theme?.startsWith('board:'))return themes;
     const fallback=new Map<string,Theme>();
-    for(const entry of references){
+    for(const entry of themes.length?initialReferences:references){
       const id='board:'+entry.boardId;
       const theme=fallback.get(id)??{id,name:entry.boardName,kind:'光色',members:[]};
       theme.members.push(entry.id);fallback.set(id,theme);
     }
-    return [...fallback.values()];
-  },[references,themes]);
+    return [...themes,...fallback.values()];
+  },[references,themes,own.length,initialReferences,capture.theme]);
   const updateFlags=(value:CopilotFlags)=>{setFlags(value);saveFlags(value);};
   const chooseCapture=useCallback((value:CaptureSettings)=>{setCapture(value);void import('./index').then(store=>store.saveCaptureSettings(value)).catch(()=>{});},[]);
   const refreshFeedback=useCallback(()=>{void import('./index').then(store=>store.loadPreference()).then(setPreference).catch(()=>{});},[]);
@@ -87,5 +90,5 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
     const update=(list:ReferenceEntry[])=>list.map(item=>item.id===entry.id?{...item,cloud}:item);
     setPersonal(update);setInitial(update);
   };
-  return {flags,updateFlags,capture,chooseCapture,preference,references,themes,availableThemes,working,refreshFeedback,refreshThemes,applyNotes,cloudAllowed:flags.cloud&&cloudReady===true};
+  return {flags,updateFlags,capture,chooseCapture,preference,references,libraryReferences,themes,availableThemes,working,refreshFeedback,refreshThemes,applyNotes,cloudAllowed:flags.cloud&&cloudReady===true};
 }

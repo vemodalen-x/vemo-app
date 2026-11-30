@@ -183,11 +183,11 @@ export default function Studio(){
  },[dialog,ready]);
  useEffect(()=>{
    if(!photo || !studioOpened || bankReady===null || personal===null)return;
-   const boards=pinned?[...personal,...defaultInspiration]:personal.length?personal:defaultInspiration;
+   const boards=[...personal,...defaultInspiration];
    const request: RecommendationRequest = {
      source: readRecommendationPixels(photo.small),
      reference: reference ? readRecommendationPixels(reference.canvas) : null,
-     boards: mode==='auto' ? boards : null,
+     boards: mode==='auto' ? boards.map(board=>({...board,photos:board.photos.map(photo=>({...photo,thumbnail:'',preview:undefined}))})) : null,
      pinned,
    };
    let worker: Worker | undefined;
@@ -202,7 +202,13 @@ export default function Studio(){
        grade(mini,target,option.look,{...defaults,strength:option.strength});
        images[option.look.id]=target.toDataURL('image/jpeg',.87);
      }
-     setMatch(result.match);setAdaptive(result.adaptive);
+     const match=result.match;
+     const displayBoard=match&&boards.find(board=>board.id===match.board.id);
+     setMatch(match&&displayBoard?{...match,board:displayBoard,photos:match.photos.flatMap(photo=>{
+       const original=displayBoard.photos.find(item=>item.id===photo.id);
+       return original?[original]:[];
+     })}:null);
+     setAdaptive(result.adaptive);
      setRanked(result);setRecommendationThumbs(images);setRanking(false);setLookupReady(true);
      const demo=photo.demo!==initialDemo.current?photo.demo:undefined;
      initialDemo.current=photo.demo;
@@ -220,16 +226,16 @@ export default function Studio(){
        worker=new RecommendationWorker();
        worker.onmessage=event=>{
          worker?.terminate();
-         apply(event.data ?? resolveRecommendations(request,true));
+         apply(event.data ?? resolveRecommendations(request,false));
        };
        worker.onerror=()=>{
          worker?.terminate();
-         if(active)apply(resolveRecommendations(request,true));
+         if(active)apply(resolveRecommendations(request,false));
        };
        worker.postMessage(request);
      }catch{
        worker?.terminate();
-       apply(resolveRecommendations(request,true));
+       apply(resolveRecommendations(request,false));
      }
    }else{
      apply(resolveRecommendations(request,false));
@@ -426,6 +432,7 @@ export default function Studio(){
         </div>
         <div><strong>{reference?'当前参考':match?.board.scene?'默认灵感':'我的灵感'}</strong>
           <p>{reference?'依据参考图色彩重排':match?.photos.map(photo=>match.board.scene?photo.name:photo.name.replace(/\.[^.]+$/,'')).join(' · ')}</p>
+          {match&&!reference&&<p>{match.board.scene&&!!personal?.length?'默认灵感更贴合这张照片。':''}{match.reason}</p>}
         </div>
         {!reference&&match?.board.sourceUrl&&<a href={match.board.sourceUrl} target="_blank" rel="noreferrer">来源</a>}
       </div>}
@@ -473,7 +480,7 @@ export default function Studio(){
       onUseExample={strength=>useExample(studyLook,studySample,strength)}/>}
   {dialog==='inspiration'&&<Modal name="灵感库" close={()=>setDialog(null)} wide>
     <InspirationLibrary personal={personal??[]} defaults={defaultInspiration}
-      intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.references} themes={copilot.themes} working={copilot.working}
+      intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.libraryReferences} themes={copilot.themes} working={copilot.working}
         preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onNotes={copilot.applyNotes}
         onFeedback={copilot.refreshFeedback} onThemeChange={copilot.refreshThemes} cloudAllowed={copilot.cloudAllowed}/></Suspense></CopilotBoundary>:undefined}
       onSave={board=>{setPersonal(previous=>[...(previous??[]).filter(item=>item.id!==board.id),board]);automatic();}}
@@ -482,7 +489,7 @@ export default function Studio(){
   </Modal>}
   {dialog==='composition'&&photo&&copilot.flags.composition&&<Modal name="AI 自动构图" close={()=>setDialog(null)} wide>
     <CopilotBoundary><Suspense fallback={<p role="status">正在打开构图工具…</p>}><CompositionPanel source={photo.small} preview={baseUrl} original={photo.original}
-      name={photo.file} references={copilot.references} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed}
+      name={photo.file} references={copilot.references} lockedReference={copilot.capture.reference} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed}
       onDownload={file=>{saveBlob(file,file.name);say('裁剪照片已导出');copilot.refreshFeedback();}}
       onUse={(file,plan)=>{setDialog(null);const suggested=recipes.find(item=>item.id===plan.lookId&&(bankReady||item.lutIndex===undefined));
         void load(file,false,undefined,{recipe:suggested??recipe,adjustment:defaults},plan);copilot.refreshFeedback();}}/></Suspense></CopilotBoundary>
