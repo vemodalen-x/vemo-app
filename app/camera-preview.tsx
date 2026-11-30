@@ -1,12 +1,18 @@
 'use client';
 
-import {useEffect, useRef, useState} from 'react';
+import {lazy,Suspense,useCallback,useEffect, useRef, useState} from 'react';
 import {Camera, ImagePlus, RefreshCw} from 'lucide-react';
 import {defaults, type Adjust, type Recipe} from './film';
 import {canvasOf} from './pixels';
 import {createGradePreview} from './grade-preview';
 import {photoFileTypes} from './photo-file';
 import './camera-preview.css';
+import type {Plan,Preference,ReferenceEntry,Theme} from './copilot/recommend';
+import type {CaptureSettings} from './copilot/index';
+import {CopilotBoundary} from './copilot/Boundary';
+const CameraGuide=lazy(()=>import('./copilot/CameraGuide'));
+
+type CameraCopilot={entries:ReferenceEntry[];themes:Theme[];preference:Preference;selection:CaptureSettings;onSelection:(selection:CaptureSettings)=>void};
 
 export type CameraLook = {recipe: Recipe; adjustment: Adjust};
 type CameraStatus = 'idle' | 'starting' | 'live';
@@ -23,12 +29,17 @@ function cameraMessage(error: unknown) {
   return '相机暂时无法打开，请重试或用系统相机拍照。';
 }
 
-export function CameraPreview({initial, choices, onCapture}: {
+export function CameraPreview({initial, choices, onCapture,copilot}: {
   initial: CameraLook;
   choices: Recipe[];
-  onCapture: (file: File, look?: CameraLook) => void;
+  onCapture: (file: File, look?: CameraLook, plan?:Plan) => void;
+  copilot?: CameraCopilot;
 }) {
   const video = useRef<HTMLVideoElement>(null);
+  const screen=useRef<HTMLDivElement>(null);
+  const guide=useRef<Plan|undefined>(undefined);
+  const updateGuide=useCallback((plan:Plan|undefined)=>{guide.current=plan;},[]);
+  const [guiding,setGuiding]=useState(()=>Boolean(copilot?.selection.reference));
   const preview = useRef<HTMLCanvasElement>(null);
   const fallback = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -168,7 +179,7 @@ export function CameraPreview({initial, choices, onCapture}: {
       });
       if (request.current !== token) return;
       const captured = new File([jpeg], 'Luma-相机-' + Date.now() + '.jpg', {type: 'image/jpeg'});
-      onCapture(captured, original ? {...look, adjustment: {...defaults, strength: 0}} : look);
+      onCapture(captured, original ? {...look, adjustment: {...defaults, strength: 0}} : look, guiding?guide.current:undefined);
     } catch {
       if (token === request.current) setError('这张照片未能保存，请再拍一次。');
     } finally {
@@ -181,7 +192,7 @@ export function CameraPreview({initial, choices, onCapture}: {
 
   const looks = choices.some(item => item.id === initial.recipe.id) ? choices : [initial.recipe, ...choices];
   return <div className="camera-preview">
-    <div className="camera-screen" style={{'--camera-ratio': ratio} as React.CSSProperties}>
+    <div ref={screen} className="camera-screen" style={{'--camera-ratio': ratio} as React.CSSProperties}>
       <video ref={video} className={(status==='live'&&original?'camera-original':'camera-input-video')+(mirrored?' camera-mirrored':'')} autoPlay playsInline muted
         aria-hidden={status!=='live'||!original} aria-label="相机原画面" onResize={event=>{
           const {videoWidth,videoHeight}=event.currentTarget;
@@ -214,6 +225,13 @@ export function CameraPreview({initial, choices, onCapture}: {
         <button type="button" className="camera-shutter" aria-label="拍照" disabled={capturing} onClick={() => void takePhoto()}><Camera size={25}/></button>
         <button type="button" className="secondary" disabled={capturing} onClick={() => void start(facing==='user'?'environment':'user', true)}><RefreshCw size={15}/>翻转</button>
       </div>
+      {copilot&&<><button className="text-btn camera-fallback" type="button" aria-expanded={guiding} onClick={()=>setGuiding(!guiding)}>{guiding?'收起构图辅助':'打开构图辅助'}</button>
+        {guiding&&<CopilotBoundary><Suspense fallback={null}><CameraGuide video={video} screen={screen} active={status==='live'} paused={capturing} mirrored={mirrored}
+          entries={copilot.entries} themes={copilot.themes} preference={copilot.preference} selection={copilot.selection}
+          onSelection={copilot.onSelection} onGuide={updateGuide} onLook={id=>{
+            const chosen=looks.find(item=>item.id===id);
+            if(chosen){setLook({recipe:chosen,adjustment:defaults});setOriginal(false);}
+          }}/></Suspense></CopilotBoundary>}</>}
       <p className="camera-caption">拍下的是原图，可在工作台继续调整。相机预览在本机处理。</p>
     </>}
     <button type="button" className="text-btn camera-fallback" onClick={() => fileInput.current?.click()}><ImagePlus size={16}/>系统相机或相册</button>

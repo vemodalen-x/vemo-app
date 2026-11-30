@@ -1,7 +1,7 @@
 import { adaptiveRecipe, recipes, editingPrompt, type Adjust } from '../app/film';
 import { generationPresets, generationSize, isGenerationPreset, maxGenerationInputBytes } from '../app/generation-settings';
 
-const PIKSO_EDIT_URL = 'https://service.pikso.art/v1/images/edits';
+import { piksoRequest } from './pikso';
 const MAX_BODY_BYTES = 2 * maxGenerationInputBytes + 64 * 1024;
 const PIKSO_TIMEOUT_MS = 180_000;
 const reply = (body: unknown, status = 200) =>
@@ -86,12 +86,7 @@ export async function images(request: Request, key: string | undefined) {
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), PIKSO_TIMEOUT_MS);
   try {
-    const response = await fetch(PIKSO_EDIT_URL, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + key },
-      body,
-      signal: abort.signal,
-    });
+    const response = await piksoRequest(key,'/images/edits',body,abort.signal);
     if (!response.ok) {
       await response.body?.cancel();
       console.warn('Pikso rejected edit', response.status, preset.model, requestedSize);

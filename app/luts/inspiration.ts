@@ -6,6 +6,8 @@ export type InspirationPhoto = {
   name: string;
   thumbnail: string;
   profile: LookProfile;
+  contentHash?: string;
+  preview?: string;
   family?: string;
 };
 

@@ -1,6 +1,6 @@
 'use client';
 
-import {useRef,useState,type ChangeEvent,type FormEvent} from 'react';
+import {useRef,useState,type ChangeEvent,type FormEvent,type ReactNode} from 'react';
 import {FolderOpen, ImagePlus, Link2, Plus, Trash2} from 'lucide-react';
 import type {InspirationBoard,InspirationPhoto} from './luts/inspiration';
 import {deleteBoard, prepareInspiration, saveBoard} from './luts/inspiration-store';
@@ -8,14 +8,15 @@ import {photoFileTypes} from './photo-file';
 
 type Props = {
   personal: InspirationBoard[];
+  intelligence?: ReactNode;
   defaults: InspirationBoard[];
   onSave: (board: InspirationBoard) => void;
   onDelete: (id: string) => void;
   onSelect: (id: string) => void;
 };
 
-export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect}: Props) {
-  const [view,setView] = useState<'personal'|'default'>('personal');
+export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect,intelligence}: Props) {
+  const [view,setView] = useState<'personal'|'default'|'themes'>('personal');
   const [editing,setEditing] = useState(false);
   const [id,setId] = useState('');
   const [name,setName] = useState('');
@@ -90,9 +91,10 @@ export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect}:
     <div className="inspiration-controls" aria-label="灵感库分类">
       <button type="button" aria-pressed={view==='personal'} disabled={pending} onClick={()=>{setView('personal');setEditing(false);setError('');}}>我的灵感</button>
       <button type="button" aria-pressed={view==='default'} disabled={pending} onClick={()=>{setView('default');setEditing(false);setError('');}}>默认灵感</button>
+      {intelligence&&<button type="button" aria-pressed={view==='themes'} disabled={pending} onClick={()=>{setView('themes');setEditing(false);setError('');}}>审美主题</button>}
       {view==='personal'&&!editing&&<button type="button" onClick={()=>edit()}><Plus size={16}/>新建灵感组</button>}
     </div>
-    {editing ? <form className="inspiration-form" onSubmit={submit} onPaste={event=>{
+    {view==='themes' ? intelligence : editing ? <form className="inspiration-form" onSubmit={submit} onPaste={event=>{
       const files=Array.from(event.clipboardData.files).filter(file=>file.type.startsWith('image/'));
       if(files.length){event.preventDefault();void addFiles(files);}
     }}>

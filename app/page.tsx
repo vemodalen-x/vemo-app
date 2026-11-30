@@ -1,5 +1,5 @@
 'use client';
-import {useState,useEffect,useRef,useCallback,type ChangeEvent,type ReactNode} from 'react';
+import {lazy,Suspense,useState,useEffect,useRef,useCallback,type ChangeEvent,type ReactNode} from 'react';
 import {Aperture,PanelsTopLeft,Layers3,CircleHelp,Upload,Maximize,Minimize,Columns2,SlidersHorizontal,Check,Sparkles,Download,RotateCcw,Activity,X,ChevronsLeftRight,Film,Camera,ImagePlus,FolderOpen,Focus,Scan,ChevronRight} from 'lucide-react';
 import {Gallery} from './gallery';
 import {exampleAsset,lookExample,LookGallery,LookStudy,type LookExample} from './look-gallery';
@@ -22,10 +22,16 @@ import {InspirationLibrary} from './inspiration-library';
 import {RecommendationNotes} from './luts/recommendation-notes';
 import {sampleToneIndex,ToneLibrary,type ToneSelection} from './tone-library';
 import {isToneId} from './luts/tones';
+import {useCopilot} from './copilot/use-copilot';
+import {CopilotBoundary} from './copilot/Boundary';
+import type {Plan} from './copilot/recommend';
+import './copilot/copilot.css';
 import {defaultGenerationPreset,generationPresets,generationSize,maxGenerationInputBytes,type GenerationPreset} from './generation-settings';
 type DemoSelection={look:Recipe;sample:LookExample};
-type Photo={canvas:HTMLCanvasElement;small:HTMLCanvasElement;file:string;width:number;height:number;sample:boolean;sourceOnly:boolean;demo?:DemoSelection};
-type Dialog='help'|'generation'|'inspiration'|'look-study'|'camera'|null;
+const CompositionPanel=lazy(()=>import('./copilot/CompositionPanel'));
+const LibraryPanel=lazy(()=>import('./copilot/LibraryPanel'));
+type Photo={original:File|string;canvas:HTMLCanvasElement;small:HTMLCanvasElement;file:string;width:number;height:number;sample:boolean;sourceOnly:boolean;demo?:DemoSelection};
+type Dialog='help'|'generation'|'inspiration'|'look-study'|'camera'|'composition'|'copilot-settings'|'capture-reference'|null;
 type Pair='original-lut'|'original-ai'|'lut-ai';
 type ReferencePhoto={canvas:HTMLCanvasElement;thumbnail:string;name:string};
 type AIResult={url:string;width:number;height:number;requestedSize?:string;modelLabel?:string};
@@ -76,6 +82,9 @@ export default function Studio(){
  const referenceInput=useRef<HTMLInputElement>(null),referenceRevision=useRef(0);
  const [analysis,setAnalysis]=useState<ReturnType<typeof inspect>|null>(null),[adj,setAdj]=useState<Adjust>(defaults),[compare,setCompare]=useState(false),[split,setSplit]=useState(50),[wide,setWide]=useState(false),[drag,setDrag]=useState(false);
  const [dialog,setDialog]=useState<Dialog>(null),[busy,setBusy]=useState(false),[ready,setReady]=useState<boolean|null>(null),[output,setOutput]=useState<AIResult|null>(null),[notice,setNotice]=useState(''),[jobError,setJobError]=useState(''),[loading,setLoading]=useState(false);
+ const [shotPlan,setShotPlan]=useState<Plan|null>(null);
+ const [shotAccepted,setShotAccepted]=useState(false);
+ const copilot=useCopilot(personal,dialog==='inspiration'||dialog==='composition'||dialog==='camera',dialog==='camera');
  const [exporting,setExporting]=useState(false);
  const exportLock=useRef(false);
  const [generationPreset,setGenerationPreset]=useState<GenerationPreset>(defaultGenerationPreset);
@@ -84,7 +93,7 @@ export default function Studio(){
  const say=useCallback((message:string)=>{setNotice(message);if(timer.current)clearTimeout(timer.current);timer.current=setTimeout(()=>setNotice(''),4600);},[]);
  useEffect(()=>()=>{if(timer.current)clearTimeout(timer.current)},[]);
  useEffect(()=>()=>{if(baseUrl.startsWith('blob:'))URL.revokeObjectURL(baseUrl)},[baseUrl]);
- const load=useCallback(async(file?:File,startOriginal=false,demo?:DemoSelection,cameraLook?:CameraLook)=>{
+ const load=useCallback(async(file?:File,startOriginal=false,demo?:DemoSelection,cameraLook?:CameraLook,plan?:Plan)=>{
   const v=++version.current;gradeVersion.current++;setLoading(true);
   let url=demo?exampleAsset(demo.look.id,'original',demo.sample):'/'+picture;
   try{
@@ -99,7 +108,8 @@ export default function Studio(){
    manualLook.current=!!cameraLook;
    if(cameraLook){setRecipe(cameraLook.recipe);setAdj(cameraLook.adjustment);}
    setBaseUrl(originalPreview?URL.createObjectURL(originalPreview):url);
-   setPhoto({canvas,small,width:img.naturalWidth,height:img.naturalHeight,file:file?.name??(demo?demo.look.id+'.webp':'ALPINE_001.JPG'),sample:!file&&!demo,sourceOnly:startOriginal,demo});
+   setPhoto({original:file??url,canvas,small,width:img.naturalWidth,height:img.naturalHeight,file:file?.name??(demo?demo.look.id+'.webp':'ALPINE_001.JPG'),sample:!file&&!demo,sourceOnly:startOriginal,demo});
+   setShotPlan(plan??null);setShotAccepted(false);
    setAnalysis(m);setCompare(false);setSplit(50);setOutput(null);setJobError('');
    if(file||demo){
      setStudioOpened(true);
@@ -242,6 +252,7 @@ export default function Studio(){
      const blob=await renderGradedJpeg(photo.canvas,recipe,adj);
      saveBlob(blob,'Luma-'+photo.file.replace(/\.[^.]+$/,'')+'-'+recipe.en.replaceAll(' ','-')+'.jpg');
      say('滤镜照片已导出');
+     if(copilot.flags.library)void import('./copilot/index').then(store=>store.recordFeedback('export',recipe.id)).then(copilot.refreshFeedback).catch(()=>{});
    }catch{say('导出失败，请重试。');}
    finally{exportLock.current=false;setExporting(false);}
  };
@@ -388,7 +399,9 @@ export default function Studio(){
   <p className="recipe-description">{lookDescription(recipe)}{lookExample(recipe.id)&&<button className="recipe-example-link" onClick={()=>showStudy(recipe)}>查看配套样片</button>}</p>
   <div className="analysis"><div className="analysis-title"><h3><Activity size={16}/>画面分析</h3><span>RGB</span></div><svg className="histogram" aria-label="原图的红绿蓝亮度直方图" viewBox="0 0 252 64" preserveAspectRatio="none"><g stroke="#393b36" strokeWidth=".6">{[42,84,126,168,210].map(x=><path key={x} d={'M'+x+' 0V64'}/>)}{[21,42,63].map(y=><path key={y} d={'M0 '+y+'H252'}/>)}</g>{analysis?.curves.map((d,i)=><path key={i} d={d} fill={['#db9258','#72a78c','#769ba9'][i]} fillOpacity=".27" stroke={['#d6a074','#76a48c','#7f9da8'][i]} strokeOpacity=".85" strokeWidth="1.1"/>)}</svg>
   <div className="analysis-info"><div className="tags">{analysis?.tags.slice(0,2).map(t=><span key={t}>{t}</span>)}</div><div className="swatches" aria-label="主要色彩">{analysis?.palette.map(c=><i key={c} style={{background:c}} title={c}/>)}</div></div></div>
-  <div className="actions"><button className="primary" onClick={openAI} disabled={!photo}><Sparkles size={17}/>对比 LUT / AI</button><button className="secondary" onClick={exportPhoto} disabled={!photo||exporting}><Download size={16}/>{exporting?'正在导出…':'导出滤镜照片'}</button>{photo&&<button className="secondary" onClick={exportLook}><Download size={16}/>下载当前 33³ LUT</button>}</div></div></aside>
+  <div className="actions">{copilot.flags.composition&&<button className="secondary" onClick={()=>setDialog('composition')} disabled={!photo}><Focus size={17}/>AI 自动构图</button>}
+  {shotPlan?.reference&&copilot.flags.capture&&<button className="secondary" onClick={()=>setDialog('capture-reference')}>拍摄照片与灵感对照</button>}
+  <button className="primary" onClick={openAI} disabled={!photo}><Sparkles size={17}/>对比 LUT / AI</button><button className="secondary" onClick={exportPhoto} disabled={!photo||exporting}><Download size={16}/>{exporting?'正在导出…':'导出滤镜照片'}</button>{photo&&<button className="secondary" onClick={exportLook}><Download size={16}/>下载当前 33³ LUT</button>}</div></div></aside>
   <section className="rec-section" id="recommended-looks" aria-labelledby="recommendation-title">
     <div className="section-title"><h2 id="recommendation-title"><Layers3 size={19}/>推荐滤镜</h2>
       <button className="text-btn" onClick={()=>go('library')}>全部滤镜<ChevronRight size={15}/></button></div>
@@ -448,10 +461,11 @@ export default function Studio(){
     </>}
   </section>}
   </main>
-  {dialog==='help'&&<Modal name="使用指南" close={()=>setDialog(null)}><div className="guide"><h3><Upload/>导入照片</h3><p>点击「上传照片」，或将一张 JPG、PNG、WebP 照片拖到预览区。单张上限 25 MB。HEIC 能否导入取决于浏览器，无法打开时请转为 JPG。</p><h3><SlidersHorizontal/>确定影调</h3><p>自动追色先查找个人灵感组，空库时使用默认样片。找不到合适参考时会根据原图生成新配方。也可以上传单张参考图，或切换为按原图推荐。</p><h3><Sparkles/>生成或导出</h3><p>本地滤镜可直接导出 JPG，最长边为 3072 像素。AI 光影会保留画面构图，按选定影调调整光线。确认生成后会把原图和 LUT 应用图发送至 Pikso。</p></div><button className="primary" onClick={()=>setDialog(null)}>返回工作台</button></Modal>}
+  {dialog==='help'&&<Modal name="使用指南" close={()=>setDialog(null)}><div className="guide"><h3><Upload/>导入照片</h3><p>点击「上传照片」，或将一张 JPG、PNG、WebP 照片拖到预览区。单张上限 25 MB。HEIC 能否导入取决于浏览器，无法打开时请转为 JPG。</p><h3><SlidersHorizontal/>确定影调</h3><p>自动追色先查找个人灵感组，空库时使用默认样片。找不到合适参考时会根据原图生成新配方。也可以上传单张参考图，或切换为按原图推荐。</p><h3><Sparkles/>生成或导出</h3><p>本地滤镜可直接导出 JPG，最长边为 3072 像素。AI 光影会保留画面构图，按选定影调调整光线。确认生成后会把原图和 LUT 应用图发送至 Pikso。</p></div><div className="dual"><button className="primary" onClick={()=>setDialog(null)}>返回工作台</button><button className="secondary" onClick={()=>setDialog('copilot-settings')}>Copilot 设置</button></div></Modal>}
   {dialog==='camera'&&<Modal name="相机取景" close={()=>setDialog(null)} wide>
     <CameraPreview initial={{recipe,adjustment:adj}} choices={bankReady?recipes:[...baseRecipes,...socialRecipes]}
-      onCapture={(file,look)=>{setDialog(null);void load(file,false,undefined,look);}}/>
+      copilot={copilot.flags.capture?{entries:copilot.references,themes:copilot.availableThemes,preference:copilot.preference,selection:copilot.capture,onSelection:copilot.chooseCapture}:undefined}
+      onCapture={(file,look,plan)=>{setDialog(null);void load(file,false,undefined,look,plan);}}/>
   </Modal>}
   {dialog==='look-study'&&studyLook&&studySample&&<LookStudy key={studyLook.id} look={studyLook} sample={studySample} canApply={!!photo} close={()=>setDialog(null)} startFullscreen={studyFullscreen}
       tone={tab==='library'&&libraryTone!==null?sampleToneIndex[studyLook.id]:undefined}
@@ -459,10 +473,36 @@ export default function Studio(){
       onUseExample={strength=>useExample(studyLook,studySample,strength)}/>}
   {dialog==='inspiration'&&<Modal name="灵感库" close={()=>setDialog(null)} wide>
     <InspirationLibrary personal={personal??[]} defaults={defaultInspiration}
+      intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.references} themes={copilot.themes} working={copilot.working}
+        preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onNotes={copilot.applyNotes}
+        onFeedback={copilot.refreshFeedback} onThemeChange={copilot.refreshThemes} cloudAllowed={copilot.cloudAllowed}/></Suspense></CopilotBoundary>:undefined}
       onSave={board=>{setPersonal(previous=>[...(previous??[]).filter(item=>item.id!==board.id),board]);automatic();}}
       onDelete={id=>{setPersonal(previous=>(previous??[]).filter(item=>item.id!==id));if(pinned===id)setPinned(null);}}
       onSelect={chooseBoard}/>
   </Modal>}
+  {dialog==='composition'&&photo&&copilot.flags.composition&&<Modal name="AI 自动构图" close={()=>setDialog(null)} wide>
+    <CopilotBoundary><Suspense fallback={<p role="status">正在打开构图工具…</p>}><CompositionPanel source={photo.small} preview={baseUrl} original={photo.original}
+      name={photo.file} references={copilot.references} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed}
+      onDownload={file=>{saveBlob(file,file.name);say('裁剪照片已导出');copilot.refreshFeedback();}}
+      onUse={(file,plan)=>{setDialog(null);const suggested=recipes.find(item=>item.id===plan.lookId&&(bankReady||item.lutIndex===undefined));
+        void load(file,false,undefined,{recipe:suggested??recipe,adjustment:defaults},plan);copilot.refreshFeedback();}}/></Suspense></CopilotBoundary>
+  </Modal>}
+  {dialog==='capture-reference'&&shotPlan?.reference&&<Modal name="拍摄照片与灵感对照" close={()=>setDialog(null)} wide>
+    <section className="copilot-body"><div className="copilot-capture-pair"><figure><img src={baseUrl} alt="拍摄照片"/><figcaption>当前照片</figcaption></figure>
+      <figure><img src={shotPlan.reference.preview??shotPlan.reference.thumbnail} alt="灵感作品"/><figcaption>{shotPlan.reference.name}</figcaption></figure></div>
+      <p>{shotPlan.advice} · {shotPlan.filterReason}</p>
+      <button className="primary" type="button" disabled={shotAccepted} onClick={()=>{
+        const plan=shotPlan;setShotAccepted(true);void import('./copilot/index').then(async store=>{
+          await store.recordFeedback('crop',plan.kind,plan.reference?.features.style);
+          if(plan.reference)await store.recordFeedback('reference',plan.reference.id,plan.reference.features.style);
+          copilot.refreshFeedback();
+        }).catch(()=>{});
+      }}>{shotAccepted?'已记下这次采纳':'采纳这组构图与灵感'}</button></section>
+  </Modal>}
+  {dialog==='copilot-settings'&&<Modal name="Copilot 设置" close={()=>setDialog(null)}><div className="copilot-settings">
+    {([['composition','静态自动构图'],['library','审美主题与偏好学习'],['capture','实时取景辅助'],['cloud','Piksoart 云端复核']] as const).map(([id,label])=>
+      <label key={id}><input type="checkbox" checked={copilot.flags[id]} onChange={event=>copilot.updateFlags({...copilot.flags,[id]:event.target.checked})}/>{label}</label>)}
+    </div></Modal>}
   {dialog==='generation'&&<Modal name="LUT 与 AI 成片" close={()=>setDialog(null)} wide><div className="generation">
     <p className="modal-sub">{recipe.name} · {adj.strength}% · {photo?.file}</p>
     <div className="inspiration-controls" aria-label="对比方式">
