@@ -20,8 +20,7 @@ function toneOffsets(curve: Recipe['toneCurve']) {
   });
 }
 
-function gradeTransform(r: Recipe, adj: Adjust) {
-  const a=adj.strength/100, exp=Math.pow(2,adj.exposure), wt=adj.temp*.18;
+function lookTransform(r: Recipe) {
   const offsets = toneOffsets(r.toneCurve);
   const offset = (red: number, green: number, blue: number) => {
     if (!offsets) return 0;
@@ -37,9 +36,9 @@ function gradeTransform(r: Recipe, adj: Adjust) {
       const red = mapped[0] + (mapped[0] - y) * r.saturation + warmth;
       const green = mapped[1] + (mapped[1] - y) * r.saturation + warmth * .075;
       const blue = mapped[2] + (mapped[2] - y) * r.saturation - warmth;
-      mapped[0]=clamp((R+a*(red+tone-R)+wt)*exp);
-      mapped[1]=clamp((G+a*(green+tone-G))*exp);
-      mapped[2]=clamp((B+a*(blue+tone-B)-wt)*exp);
+      mapped[0]=red+tone;
+      mapped[1]=green+tone;
+      mapped[2]=blue+tone;
       return;
     }
     const lum=.2126*R+.7152*G+.0722*B,y=lum/255;
@@ -56,11 +55,71 @@ function gradeTransform(r: Recipe, adj: Adjust) {
     const green = (G-lum)*r.saturation+shift+warmth*.075+teal*.22;
     const blue = (B-lum)*r.saturation+shift-warmth+teal*.48;
     const tone = offset(R+red,G+green,B+blue);
-    mapped[0]=clamp((R+a*(red+tone)+wt)*exp);
-    mapped[1]=clamp((G+a*(green+tone))*exp);
-    mapped[2]=clamp((B+a*(blue+tone)-wt)*exp);
+    mapped[0]=R+red+tone;
+    mapped[1]=G+green+tone;
+    mapped[2]=B+blue+tone;
   };
 }
+
+function gradeTransform(recipe: Recipe, adjustment: Adjust) {
+  const transform = lookTransform(recipe);
+  const strength = adjustment.strength / 100;
+  const exposure = 2 ** adjustment.exposure;
+  const warmth = adjustment.temp * .18;
+  return (red: number, green: number, blue: number, mapped: Float64Array) => {
+    transform(red, green, blue, mapped);
+    mapped[0] = clamp((red + strength * (mapped[0] - red) + warmth) * exposure);
+    mapped[1] = clamp((green + strength * (mapped[1] - green)) * exposure);
+    mapped[2] = clamp((blue + strength * (mapped[2] - blue) - warmth) * exposure);
+  };
+}
+
+export const previewGridSize = 33;
+export function lookTexture(recipe: Recipe) {
+  const values = new Float32Array(previewGridSize ** 3 * 3);
+  const transform = lookTransform(recipe);
+  const mapped = new Float64Array(3);
+  const step = 255 / (previewGridSize - 1);
+  let cursor = 0;
+  for (let blue = 0; blue < previewGridSize; blue++) {
+    for (let green = 0; green < previewGridSize; green++) {
+      for (let red = 0; red < previewGridSize; red++) {
+        transform(red * step, green * step, blue * step, mapped);
+        values[cursor++] = mapped[0] / 255;
+        values[cursor++] = mapped[1] / 255;
+        values[cursor++] = mapped[2] / 255;
+      }
+    }
+  }
+  return values;
+}
+
+export function preparePhotoGrade(pixels: ImageData, output: ImageData, recipe: Recipe) {
+  const source = pixels.data;
+  const colored = output.data;
+  const transform = lookTransform(recipe);
+  const mapped = new Float64Array(3);
+  const offsets = new Float32Array(pixels.width * pixels.height * 3);
+  for (let pixel = 0, offset = 0; pixel < source.length; pixel += 4, offset += 3) {
+    transform(source[pixel], source[pixel + 1], source[pixel + 2], mapped);
+    offsets[offset] = mapped[0] - source[pixel];
+    offsets[offset + 1] = mapped[1] - source[pixel + 1];
+    offsets[offset + 2] = mapped[2] - source[pixel + 2];
+    colored[pixel + 3] = source[pixel + 3];
+  }
+  return (adjustment: Adjust) => {
+    const strength = adjustment.strength / 100;
+    const exposure = 2 ** adjustment.exposure;
+    const warmth = adjustment.temp * .18;
+    for (let pixel = 0, offset = 0; pixel < source.length; pixel += 4, offset += 3) {
+      colored[pixel] = (source[pixel] + strength * offsets[offset] + warmth) * exposure;
+      colored[pixel + 1] = (source[pixel + 1] + strength * offsets[offset + 1]) * exposure;
+      colored[pixel + 2] = (source[pixel + 2] + strength * offsets[offset + 2] - warmth) * exposure;
+    }
+    return output;
+  };
+}
+
 export function gradePixels(d: Uint8ClampedArray, r: Recipe, adj: Adjust) {
   const render=gradeTransform(r,adj), mapped=new Float64Array(3);
   for(let i=0;i<d.length;i+=4) {

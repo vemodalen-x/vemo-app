@@ -1,0 +1,43 @@
+import type {Adjust, Recipe} from './film';
+import {grade} from './pixels';
+import ExportWorker from './grade-export.worker?worker';
+import type {PhotoExportRequest} from './grade-export.worker';
+
+export function encodeJpeg(canvas: HTMLCanvasElement, quality = .94) {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('图像导出失败。')), 'image/jpeg', quality);
+  });
+}
+
+export async function renderGradedJpeg(source: HTMLCanvasElement, recipe: Recipe, adjustment: Adjust,
+  quality = .94, maxBytes?: number) {
+  if (typeof Worker === 'function' && typeof OffscreenCanvas === 'function' && typeof createImageBitmap === 'function') {
+    let worker: Worker | undefined;
+    let bitmap: ImageBitmap | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      worker = new ExportWorker();
+      const active = worker;
+      bitmap = await createImageBitmap(source);
+      const request: PhotoExportRequest = {bitmap, recipe, adjustment, quality, maxBytes};
+      const result = await new Promise<Blob | null>(resolve => {
+        active.onmessage = event => resolve(event.data instanceof Blob ? event.data : null);
+        active.onerror = () => resolve(null);
+        active.onmessageerror = () => resolve(null);
+        timeout = setTimeout(() => resolve(null), 20_000);
+        active.postMessage(request, [request.bitmap]);
+      });
+      if (result) return result;
+    } catch {
+      // Exposed bitmap APIs can still fail to transfer or encode on older browsers.
+    } finally {
+      clearTimeout(timeout);
+      bitmap?.close();
+      worker?.terminate();
+    }
+  }
+  const target = document.createElement('canvas');
+  grade(source, target, recipe, adjustment);
+  const blob = await encodeJpeg(target, quality);
+  return maxBytes && blob.size > maxBytes ? encodeJpeg(target, .84) : blob;
+}

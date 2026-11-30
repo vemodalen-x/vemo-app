@@ -387,3 +387,18 @@ dialog { overscroll-behavior: contain; }
 .generation-option small { margin-top: 2px; color: var(--muted); font-size: .8rem; }
 .generation-quality:disabled .generation-option { cursor: wait; }
 .generation .generation-dimensions { font-variant-numeric: tabular-nums; margin-bottom: 0; }
+
+.preview-canvas[hidden] { display: none !important; }
+.generation-preview { position: relative; height: clamp(145px, 30vw, 385px); background: #11130f; border-radius: 6px; }
+.generation-graded { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+@media (max-width: 760px) {
+  .top { background: #15171b; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  :is(dialog, .look-viewer)::backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .viewer-label, .expand-btn, .compare-labels b { backdrop-filter: none; }
+  .slider input { touch-action: pan-y; }
+  .generation-preview { height: clamp(112px, 34vw, 225px); }
+}
+@media (hover: none) {
+  .filter-card:hover:not(:disabled) { transform: none; box-shadow: none; }
+  .filter-card:hover .thumb img { transform: none; }
+}

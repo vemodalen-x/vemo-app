@@ -3,7 +3,8 @@
 import {useEffect, useRef, useState} from 'react';
 import {Camera, ImagePlus, RefreshCw} from 'lucide-react';
 import {defaults, type Adjust, type Recipe} from './film';
-import {canvasOf, grade} from './pixels';
+import {canvasOf} from './pixels';
+import {createGradePreview} from './grade-preview';
 import {photoFileTypes} from './photo-file';
 import './camera-preview.css';
 
@@ -29,6 +30,7 @@ export function CameraPreview({initial, choices, onCapture}: {
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const preview = useRef<HTMLCanvasElement>(null);
+  const fallback = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const request = useRef(0);
@@ -41,6 +43,8 @@ export function CameraPreview({initial, choices, onCapture}: {
   const [ratio, setRatio] = useState(4 / 3);
   const [error, setError] = useState('');
   const [capturing, setCapturing] = useState(false);
+  const settings = useRef({look, original});
+  useEffect(() => { settings.current = {look, original}; }, [look, original]);
 
   function releaseCamera() {
     request.current++;
@@ -112,33 +116,37 @@ export function CameraPreview({initial, choices, onCapture}: {
 
   useEffect(() => {
     if (status !== 'live') return;
-    const display = preview.current;
     const camera = video.current;
-    if (!display || !camera) return;
-    const ctx = display.getContext('2d', {willReadFrequently: true});
-    if (!ctx) return;
-
-    // The preview is intentionally smaller than the saved frame.
-    let last = -100, lastVideoTime = -1, frame = 0;
+    if (!preview.current || !fallback.current || !camera) return;
+    const renderer = createGradePreview(preview.current, fallback.current);
+    const videoFrames = typeof camera.requestVideoFrameCallback === 'function';
+    let lastFrame = -Infinity;
+    let lastVideoTime = -1;
+    let frame = 0;
+    let cpuEdge = 400;
+    let interval = 31;
     const draw = (now: number) => {
-      if (camera.videoWidth && camera.readyState >= 2 && now - last >= 66 && camera.currentTime !== lastVideoTime) {
-        const scale = Math.min(1, 480 / Math.max(camera.videoWidth, camera.videoHeight));
-        const width = Math.round(camera.videoWidth * scale), height = Math.round(camera.videoHeight * scale);
-        if (display.width !== width || display.height !== height) {
-          display.width = width;
-          display.height = height;
-          setRatio(camera.videoWidth / camera.videoHeight);
-        }
-        ctx.drawImage(camera, 0, 0, width, height);
-        if (!original) grade(display, display, look.recipe, look.adjustment);
-        last = now;
+      if (!settings.current.original && camera.videoWidth && camera.readyState >= 2 && now - lastFrame >= interval && camera.currentTime !== lastVideoTime) {
+        const {recipe, adjustment} = settings.current.look;
+        const started = performance.now();
+        const path = renderer.draw(camera, camera.videoWidth, camera.videoHeight, recipe, adjustment,
+          {edge: 720, cpuEdge, video: true});
+        const elapsed = performance.now() - started;
+        if (path === 'cpu' && elapsed > 19) cpuEdge = Math.max(240, Math.floor(cpuEdge * .82));
+        interval = path === 'gpu' && elapsed < 19 ? 31 : 64;
+        lastFrame = now;
         lastVideoTime = camera.currentTime;
       }
-      frame = requestAnimationFrame(draw);
+      frame = schedule();
     };
-    frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
-  }, [look, original, status]);
+    const schedule = () => videoFrames ? camera.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+    frame = schedule();
+    return () => {
+      if (videoFrames) camera.cancelVideoFrameCallback(frame);
+      else cancelAnimationFrame(frame);
+      renderer.dispose();
+    };
+  }, [status]);
 
   async function takePhoto() {
     const camera = video.current;
@@ -173,9 +181,16 @@ export function CameraPreview({initial, choices, onCapture}: {
 
   const looks = choices.some(item => item.id === initial.recipe.id) ? choices : [initial.recipe, ...choices];
   return <div className="camera-preview">
-    <video ref={video} className="camera-input-video" autoPlay playsInline muted aria-hidden="true"/>
     <div className="camera-screen" style={{'--camera-ratio': ratio} as React.CSSProperties}>
-      <canvas ref={preview} className={mirrored?'camera-mirrored':undefined} aria-label="相机实时滤镜预览" hidden={status!=='live'}/>
+      <video ref={video} className={(status==='live'&&original?'camera-original':'camera-input-video')+(mirrored?' camera-mirrored':'')} autoPlay playsInline muted
+        aria-hidden={status!=='live'||!original} aria-label="相机原画面" onResize={event=>{
+          const {videoWidth,videoHeight}=event.currentTarget;
+          if(videoWidth&&videoHeight) setRatio(videoWidth/videoHeight);
+        }}/>
+      <div className={'camera-filtered'+(mirrored?' camera-mirrored':'')} hidden={status!=='live'||original}>
+        <canvas ref={preview} className="preview-canvas" role="img" aria-label="相机实时滤镜预览" hidden/>
+        <canvas ref={fallback} className="preview-canvas" role="img" aria-label="相机实时滤镜预览" hidden/>
+      </div>
       {status!=='live'&&<div className="camera-start">
         <Camera size={32}/>
         <p>{status==='starting'?'等待相机连接…':'打开相机，实时查看滤镜效果'}</p>

@@ -1,9 +1,10 @@
 'use client';
 
-import {useEffect,useRef,useState,type CSSProperties} from 'react';
+import {useEffect,useMemo,useRef,useState,type CSSProperties} from 'react';
 import {Aperture,Check,ChevronsLeftRight,Columns2,Image as ImageIcon,Maximize,Minimize,RotateCcw,X} from 'lucide-react';
 import type {Recipe} from './film';
 import {canvasOf,grade} from './pixels';
+import {PhotoGrade} from './photo-grade';
 import {defaults} from './film';
 import { examples, originalAsset, type LookExample } from './luts/examples';
 import { lookDescription } from './luts/look-copy';
@@ -96,7 +97,8 @@ export function LookStudy({look, canApply, onApply, onUseExample, tone, close, s
   const [gradedTone, setGradedTone] = useState<ToneMeasurement | null>(null);
   const [failure, setFailure] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const adjustment = useMemo(() => ({...defaults, strength}), [strength]);
+  const clip = display==='compare' ? 'inset(0 0 0 '+split+'%)' : undefined;
   const toggleFullscreen = () => {
     setFullscreen(value => !value);
     dialog.current?.scrollTo({top: 0});
@@ -124,14 +126,14 @@ export function LookStudy({look, canApply, onApply, onUseExample, tone, close, s
   }, [originalUrl, tone]);
 
   useEffect(() => {
-    if (!source) return;
-    const frame = requestAnimationFrame(() => {
-      if (!canvas.current) return;
-      grade(source, canvas.current, look, {...defaults, strength});
-      if (tone) setGradedTone(readTone(canvas.current));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [look, source, strength, tone]);
+    if (!source || !tone || fullscreen) return;
+    const timeout = setTimeout(() => {
+      const thumbnail = canvasOf(source, source.width, source.height, 192);
+      grade(thumbnail, thumbnail, look, adjustment);
+      setGradedTone(measureTone(thumbnail.getContext('2d')!.getImageData(0, 0, thumbnail.width, thumbnail.height).data));
+    }, 130);
+    return () => clearTimeout(timeout);
+  }, [look, source, adjustment, tone, fullscreen]);
 
   const stageStyle = source
     ? {'--look-ratio': source.width / source.height} as CSSProperties
@@ -170,9 +172,10 @@ export function LookStudy({look, canApply, onApply, onUseExample, tone, close, s
       </figure>}
       <figure key="comparison" className="look-visual-frame">
         {display!=='both'&&<img src={originalUrl} alt={sample.title + ' · 原图'}/>}
-        {(!source || strength===sample.strength) && display!=='original' && <img className="look-grade-placeholder" src={gradedUrl} alt={sample.title + ' · LUT 应用后'} style={{clipPath:display==='compare'?'inset(0 0 0 '+split+'%)':undefined}}/>}
-        <canvas ref={canvas} role="img" aria-hidden={display==='original'||!source} aria-label={sample.title + ' · LUT 应用后 ' + strength + '%'}
-          style={{visibility:source&&display!=='original'&&strength!==sample.strength?'visible':'hidden',clipPath: display==='compare'?'inset(0 0 0 '+split+'%)':undefined}}/>
+        {(!source || strength===sample.strength) && display!=='original' && <img className="look-grade-placeholder" src={gradedUrl} alt={sample.title + ' · LUT 应用后'} style={{clipPath:clip}}/>}
+        {source&&display!=='original'&&strength!==sample.strength&&<PhotoGrade source={source} recipe={look}
+          adjustment={adjustment} className="look-live-grade" label={sample.title + ' · LUT 应用后 ' + strength + '%'}
+          style={{clipPath:clip}} edge={fullscreen?2400:1600}/>}
         {display==='compare' ? <>
           <div className="look-frame-divider" style={{left:split+'%'}} aria-hidden="true"><span><ChevronsLeftRight size={19}/></span></div>
           <input className="study-wipe" type="range" min="0" max="100" value={split} aria-label="拖动对比原图与滤镜" onChange={event => setSplit(+event.target.value)}/>

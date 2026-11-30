@@ -1,5 +1,5 @@
 'use client';
-import {useState,useEffect,useRef,useCallback,useMemo,type ChangeEvent,type ReactNode} from 'react';
+import {useState,useEffect,useRef,useCallback,type ChangeEvent,type ReactNode} from 'react';
 import {Aperture,PanelsTopLeft,Layers3,CircleHelp,Upload,Maximize,Minimize,Columns2,SlidersHorizontal,Check,Sparkles,Download,RotateCcw,Activity,X,ChevronsLeftRight,Film,Camera,ImagePlus,FolderOpen,Focus,Scan,ChevronRight} from 'lucide-react';
 import {Gallery} from './gallery';
 import {exampleAsset,lookExample,LookGallery,LookStudy,type LookExample} from './look-gallery';
@@ -8,9 +8,12 @@ import {realExamples} from './luts/examples';
 import {CameraPreview,type CameraLook} from './camera-preview';
 import {authoredLooks,baseRecipes,socialRecipes,recipes,defaults,editingPrompt,type Recipe,type Adjust} from './film';
 import {canvasOf,currentCube,grade,inspect} from './pixels';
+import {PhotoGrade} from './photo-grade';
+import {encodeJpeg,renderGradedJpeg} from './grade-export';
 import {loadLookBank} from './luts/bank';
 import {fallbackOptions,readRecommendationPixels,type Recommendation} from './luts/recommend';
 import {resolveRecommendations,type RecommendationRequest} from './luts/resolve-recommendations';
+import RecommendationWorker from './luts/recommendation.worker?worker';
 import type {InspirationMatch,InspirationBoard} from './luts/inspiration';
 import {checkPhotoFile,photoFileTypes,readImage} from './photo-file';
 import defaultInspiration from './luts/inspiration-defaults.json';
@@ -38,10 +41,9 @@ const familyFilters = [
 const picture='alpine-source.jpg';
 const featuredExamples=['neon-diary','cream-editorial','noon-in-color','mono'];
 function saveBlob(blob:Blob,name:string){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);}
-function jpeg(src:HTMLCanvasElement,quality=.94){return new Promise<Blob>((ok,fail)=>src.toBlob(blob=>blob?ok(blob):fail(Error('图像导出失败。')),'image/jpeg',quality));}
 async function generationJpeg(canvas:HTMLCanvasElement){
- const blob=await jpeg(canvas,.93);
- return blob.size<=maxGenerationInputBytes?blob:jpeg(canvas,.84);
+ const blob=await encodeJpeg(canvas,.93);
+ return blob.size<=maxGenerationInputBytes?blob:encodeJpeg(canvas,.84);
 }
 function Modal({name,close,children,wide=false}:{name:string;close:()=>void;children:ReactNode;wide?:boolean}){
  const ref=useRef<HTMLDialogElement>(null);
@@ -74,17 +76,14 @@ export default function Studio(){
  const referenceInput=useRef<HTMLInputElement>(null),referenceRevision=useRef(0);
  const [analysis,setAnalysis]=useState<ReturnType<typeof inspect>|null>(null),[adj,setAdj]=useState<Adjust>(defaults),[compare,setCompare]=useState(false),[split,setSplit]=useState(50),[wide,setWide]=useState(false),[drag,setDrag]=useState(false);
  const [dialog,setDialog]=useState<Dialog>(null),[busy,setBusy]=useState(false),[ready,setReady]=useState<boolean|null>(null),[output,setOutput]=useState<AIResult|null>(null),[notice,setNotice]=useState(''),[jobError,setJobError]=useState(''),[loading,setLoading]=useState(false);
+ const [exporting,setExporting]=useState(false);
+ const exportLock=useRef(false);
  const [generationPreset,setGenerationPreset]=useState<GenerationPreset>(defaultGenerationPreset);
- const input=useRef<HTMLInputElement>(null),preview=useRef<HTMLCanvasElement>(null),stage=useRef<HTMLElement>(null),version=useRef(0),jobLock=useRef(false),gradeVersion=useRef(0),dragDepth=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
+ const input=useRef<HTMLInputElement>(null),version=useRef(0),jobLock=useRef(false),gradeVersion=useRef(0),dragDepth=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const selected=recipe.id,preset=!!photo?.sample&&selected==='warm'&&adj.strength===75&&adj.temp===0&&adj.exposure===0;
- const comparisonLut=useMemo(()=>{
-   if(!photo||dialog!=='generation')return '';
-   const target=document.createElement('canvas');
-   grade(photo.small,target,recipe,adj);
-   return target.toDataURL('image/jpeg',.92);
- },[photo,dialog,recipe,adj]);
  const say=useCallback((message:string)=>{setNotice(message);if(timer.current)clearTimeout(timer.current);timer.current=setTimeout(()=>setNotice(''),4600);},[]);
  useEffect(()=>()=>{if(timer.current)clearTimeout(timer.current)},[]);
+ useEffect(()=>()=>{if(baseUrl.startsWith('blob:'))URL.revokeObjectURL(baseUrl)},[baseUrl]);
  const load=useCallback(async(file?:File,startOriginal=false,demo?:DemoSelection,cameraLook?:CameraLook)=>{
   const v=++version.current;gradeVersion.current++;setLoading(true);
   let url=demo?exampleAsset(demo.look.id,'original',demo.sample):'/'+picture;
@@ -95,9 +94,11 @@ export default function Studio(){
    const canvas=canvasOf(img,img.naturalWidth,img.naturalHeight,3072);
    const small=canvasOf(canvas,canvas.width,canvas.height,previewEdge);
    const m=inspect(small);
+   const originalPreview=file?await encodeJpeg(small):null;
+   if(v!==version.current)return;
    manualLook.current=!!cameraLook;
    if(cameraLook){setRecipe(cameraLook.recipe);setAdj(cameraLook.adjustment);}
-   setBaseUrl(file?small.toDataURL('image/jpeg',.94):url);
+   setBaseUrl(originalPreview?URL.createObjectURL(originalPreview):url);
    setPhoto({canvas,small,width:img.naturalWidth,height:img.naturalHeight,file:file?.name??(demo?demo.look.id+'.webp':'ALPINE_001.JPG'),sample:!file&&!demo,sourceOnly:startOriginal,demo});
    setAnalysis(m);setCompare(false);setSplit(50);setOutput(null);setJobError('');
    if(file||demo){
@@ -184,7 +185,8 @@ export default function Studio(){
 
    const apply = (result: ReturnType<typeof resolveRecommendations>) => {
      if(!active)return;
-     const mini=canvasOf(photo.small,photo.small.width,photo.small.height,208);
+     const edge=window.matchMedia('(max-width: 760px)').matches?144:208;
+     const mini=canvasOf(photo.small,photo.small.width,photo.small.height,edge);
      const target=document.createElement('canvas'), images:Record<string,string>={};
      for(const option of result.options){
        grade(mini,target,option.look,{...defaults,strength:option.strength});
@@ -205,7 +207,7 @@ export default function Studio(){
    setRanking(true);
    if(bankReady){
      try{
-       worker=new Worker(new URL('./luts/recommendation.worker.ts',import.meta.url),{type:'module'});
+       worker=new RecommendationWorker();
        worker.onmessage=event=>{
          worker?.terminate();
          apply(event.data ?? resolveRecommendations(request,true));
@@ -224,7 +226,6 @@ export default function Studio(){
    }
    return ()=>{active=false;worker?.terminate()};
  },[photo,reference,bankReady,personal,mode,pinned,studioOpened]);
- useEffect(()=>{if(!photo||tab!=='studio')return;const frame=requestAnimationFrame(()=>{if(preview.current)grade(photo.small,preview.current,recipe,adj)});return()=>cancelAnimationFrame(frame)},[photo,recipe,adj,tab,wide]);
  useEffect(()=>{if(!wide)return;const handler=(e:KeyboardEvent)=>{if(e.key==='Escape')setWide(false)};window.addEventListener('keydown',handler);const old=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',handler);document.body.style.overflow=old}},[wide]);
  const change=(patch:Partial<Adjust>)=>{manualLook.current=true;gradeVersion.current++;setAdj(a=>({...a,...patch}));setOutput(null);setJobError('');};
  const pick=(r:Recipe,strength=defaults.strength)=>{
@@ -233,7 +234,17 @@ export default function Studio(){
    go('studio');
    if(window.matchMedia('(max-width: 800px)').matches)window.scrollTo(0,0);
  };
- const exportPhoto=async()=>{if(!photo)return;try{const c=document.createElement('canvas');grade(photo.canvas,c,recipe,adj);saveBlob(await jpeg(c),'Luma-'+photo.file.replace(/\.[^.]+$/,'')+'-'+recipe.en.replaceAll(' ','-')+'.jpg');say('滤镜照片已导出');}catch{say('导出失败，请重试。')}};
+ const exportPhoto=async()=>{
+   if(!photo||exportLock.current)return;
+   exportLock.current=true;
+   setExporting(true);
+   try{
+     const blob=await renderGradedJpeg(photo.canvas,recipe,adj);
+     saveBlob(blob,'Luma-'+photo.file.replace(/\.[^.]+$/,'')+'-'+recipe.en.replaceAll(' ','-')+'.jpg');
+     say('滤镜照片已导出');
+   }catch{say('导出失败，请重试。');}
+   finally{exportLock.current=false;setExporting(false);}
+ };
  const inputChanged=(e:ChangeEvent<HTMLInputElement>)=>{const f=e.target.files?.[0];e.target.value='';if(f)load(f);};
  const changeReference=async (event:ChangeEvent<HTMLInputElement>)=>{
    const file=event.target.files?.[0];
@@ -309,9 +320,9 @@ export default function Studio(){
   const settings=generationPresets[generationPreset];
   try{
     const src=canvasOf(photo.canvas,photo.canvas.width,photo.canvas.height,settings.inputEdge);
-    const reference=document.createElement('canvas');
-    grade(src,reference,recipe,adj);
-    const [originalJpeg,referenceJpeg]=await Promise.all([generationJpeg(src),generationJpeg(reference)]);
+    const [originalJpeg,referenceJpeg]=await Promise.all([
+      generationJpeg(src),renderGradedJpeg(src,recipe,adj,.93,maxGenerationInputBytes),
+    ]);
     if(rev!==gradeVersion.current)return;
     const body=new FormData();
     body.append('original',originalJpeg,'original.jpg');body.append('reference',referenceJpeg,'reference.jpg');
@@ -363,8 +374,9 @@ export default function Studio(){
   <nav aria-label="主导航"><button aria-current={tab==='studio'?'page':undefined} className={tab==='studio'?'nav-active':''} onClick={()=>go('studio')}><PanelsTopLeft/>工作台</button><button aria-current={tab==='library'?'page':undefined} className={tab==='library'?'nav-active':''} onClick={()=>go('library')}><Layers3/>滤镜库</button><button aria-current={tab==='samples'?'page':undefined} className={tab==='samples'?'nav-active':''} onClick={()=>go('samples')}><Film/>场景样片</button><a href="/studies"><Columns2/>风格对照</a></nav><button className="help" aria-label="使用指南" onClick={()=>setDialog('help')}><CircleHelp size={17}/><span>使用指南</span></button></div></header>
   <main id="studio" className={tab==='library'?'look-library-page':undefined}><div className="page-heading"><div><h1>{tab==='studio'?'影调工作台':tab==='samples'?'场景样片':'滤镜库'}<em>{tab==='studio'?'Film Lab':tab==='samples'?'Field Notes':'Film Library'}</em></h1><p>{tab==='studio'?'根据画面的光线与色彩，找到适合这张照片的影调。':tab==='samples'?'八张 AI 创作样片。打开照片，观察光线、颜色与影调配方。':'同一张照片，左边是原图，右边是调色后。点开可全屏比较。'}</p></div>{tab==='samples'?<a className="upload" href="/samples/Luma_Scene_Studies.zip" download><Download size={17}/>下载整套样片</a>:<div className="page-photo-actions"><button className="upload" onClick={()=>input.current?.click()} disabled={loading}><Upload size={17}/>{loading?'读取中…':'上传照片'}</button>{tab==='studio'&&<button className="secondary open-camera" onClick={()=>setDialog('camera')} disabled={loading}><Camera size={17}/>相机取景</button>}</div>}<input ref={input} hidden type="file" accept={photoFileTypes} onChange={inputChanged}/></div>
   {tab==='studio'?<div className="workspace">
-  <section ref={stage} className={'viewer '+(wide?'expanded ':'')+(drag?'dragging':'')} aria-label="照片预览" onDragOver={e=>e.preventDefault()} onDragEnter={e=>{e.preventDefault();dragDepth.current++;setDrag(true)}} onDragLeave={()=>{if(--dragDepth.current<=0)setDrag(false)}} onDrop={e=>{e.preventDefault();dragDepth.current=0;setDrag(false);const f=e.dataTransfer.files[0];if(f)load(f)}}>
-  <div className="photo-stage" style={photo?{'--photo-ratio':photo.width/photo.height} as React.CSSProperties:undefined}><img className="original-photo" src={baseUrl} alt={photo?.demo?.sample.title??(photo?.sample===false?'上传的原始照片':'金色晨光照亮山峰，山下的针叶林倒映在湖面上')}/><canvas ref={preview} className="graded-photo" aria-label="当前影调预览" style={{clipPath:compare?'inset(0 0 0 '+split+'%)':undefined,opacity:photo?1:0}}/>
+  <section className={'viewer '+(wide?'expanded ':'')+(drag?'dragging':'')} aria-label="照片预览" onDragOver={e=>e.preventDefault()} onDragEnter={e=>{e.preventDefault();dragDepth.current++;setDrag(true)}} onDragLeave={()=>{if(--dragDepth.current<=0)setDrag(false)}} onDrop={e=>{e.preventDefault();dragDepth.current=0;setDrag(false);const f=e.dataTransfer.files[0];if(f)load(f)}}>
+  <div className="photo-stage" style={photo?{'--photo-ratio':photo.width/photo.height} as React.CSSProperties:undefined}><img className="original-photo" src={baseUrl} alt={photo?.demo?.sample.title??(photo?.sample===false?'上传的原始照片':'金色晨光照亮山峰，山下的针叶林倒映在湖面上')}/><PhotoGrade source={wide?photo?.canvas:photo?.small} recipe={recipe} adjustment={adj} className="graded-photo"
+    label="当前影调预览" style={{clipPath:compare?'inset(0 0 0 '+split+'%)':undefined}} edge={wide?1920:1280} bankReady={bankReady}/>
   <div className="frame-shade"/><div className="viewer-label"><span className="status-dot"/>{compare?'前后对比':'影调预览'}</div><button className="expand-btn" aria-label={wide?'退出大图':'放大预览'} onClick={()=>setWide(!wide)}>{wide?<Minimize/>:<Maximize/>}</button>
   {compare?<><div className="split-line" style={{left:split+'%'}}><i><ChevronsLeftRight size={17}/></i></div><input className="wipe" type="range" min="0" max="100" value={split} aria-label="拖动对比原图与滤镜" onChange={e=>setSplit(+e.target.value)}/><div className="compare-labels"><b>原图</b><b>{recipe.name}</b></div></>:<div className="photo-caption"><div><i/>{photo?.demo?'滤镜样片':photo?.sample===false?'当前照片':'演示样片'}</div><strong>{label}</strong></div>}
   {drag&&<div className="drop-cover"><Upload/>松开以导入照片</div>}</div>
@@ -376,7 +388,7 @@ export default function Studio(){
   <p className="recipe-description">{lookDescription(recipe)}{lookExample(recipe.id)&&<button className="recipe-example-link" onClick={()=>showStudy(recipe)}>查看配套样片</button>}</p>
   <div className="analysis"><div className="analysis-title"><h3><Activity size={16}/>画面分析</h3><span>RGB</span></div><svg className="histogram" aria-label="原图的红绿蓝亮度直方图" viewBox="0 0 252 64" preserveAspectRatio="none"><g stroke="#393b36" strokeWidth=".6">{[42,84,126,168,210].map(x=><path key={x} d={'M'+x+' 0V64'}/>)}{[21,42,63].map(y=><path key={y} d={'M0 '+y+'H252'}/>)}</g>{analysis?.curves.map((d,i)=><path key={i} d={d} fill={['#db9258','#72a78c','#769ba9'][i]} fillOpacity=".27" stroke={['#d6a074','#76a48c','#7f9da8'][i]} strokeOpacity=".85" strokeWidth="1.1"/>)}</svg>
   <div className="analysis-info"><div className="tags">{analysis?.tags.slice(0,2).map(t=><span key={t}>{t}</span>)}</div><div className="swatches" aria-label="主要色彩">{analysis?.palette.map(c=><i key={c} style={{background:c}} title={c}/>)}</div></div></div>
-  <div className="actions"><button className="primary" onClick={openAI} disabled={!photo}><Sparkles size={17}/>对比 LUT / AI</button><button className="secondary" onClick={exportPhoto} disabled={!photo}><Download size={16}/>导出滤镜照片</button>{photo&&<button className="secondary" onClick={exportLook}><Download size={16}/>下载当前 33³ LUT</button>}</div></div></aside>
+  <div className="actions"><button className="primary" onClick={openAI} disabled={!photo}><Sparkles size={17}/>对比 LUT / AI</button><button className="secondary" onClick={exportPhoto} disabled={!photo||exporting}><Download size={16}/>{exporting?'正在导出…':'导出滤镜照片'}</button>{photo&&<button className="secondary" onClick={exportLook}><Download size={16}/>下载当前 33³ LUT</button>}</div></div></aside>
   <section className="rec-section" id="recommended-looks" aria-labelledby="recommendation-title">
     <div className="section-title"><h2 id="recommendation-title"><Layers3 size={19}/>推荐滤镜</h2>
       <button className="text-btn" onClick={()=>go('library')}>全部滤镜<ChevronRight size={15}/></button></div>
@@ -460,10 +472,10 @@ export default function Studio(){
     </div>
     <div className="generation-pair">
       {pair!=='lut-ai'&&<figure><img src={baseUrl} alt="原图"/><figcaption>原图</figcaption></figure>}
-      {pair!=='original-ai'&&<figure><img src={comparisonLut} alt="LUT 应用图"/><figcaption>LUT 应用图</figcaption></figure>}
+      {pair!=='original-ai'&&<figure><div className="generation-preview"><PhotoGrade source={photo?.small} recipe={recipe} adjustment={adj} className="generation-graded" label="LUT 应用图" bankReady={bankReady}/></div><figcaption>LUT 应用图</figcaption></figure>}
       {pair!=='original-lut'&&output&&<figure><img src={output.url} alt="AI 成片"/><figcaption>{output.modelLabel?'请求 '+output.modelLabel:'AI 样片'} · {actualSize} px</figcaption></figure>}
     </div>
-    <div className="dual"><button className="secondary" onClick={exportPhoto}><Download size={16}/>下载 LUT 应用图</button>
+    <div className="dual"><button className="secondary" onClick={exportPhoto} disabled={exporting}><Download size={16}/>{exporting?'正在导出…':'下载 LUT 应用图'}</button>
       <button className="secondary" onClick={exportLook}><Download size={16}/>下载 33³ LUT</button>
       {output&&<button className="secondary" onClick={async()=>{try{const r=await fetch(output.url);if(!r.ok)throw Error();const image=await r.blob();const extension=image.type==='image/png'?'png':image.type==='image/webp'?'webp':'jpg';saveBlob(image,'Luma-AI-'+recipe.id+'-'+output.width+'x'+output.height+'.'+extension);say('AI 成片已导出')}catch{say('下载失败，请重试。')}}}><Download size={16}/>下载 AI 成片</button>}
     </div>
