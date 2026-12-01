@@ -1,0 +1,33 @@
+{
+  "name": "luma-studio-api",
+  "main": "worker/api-entry.ts",
+  "compatibility_date": "2026-05-15",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "luma-studio",
+    "database_id": "00000000-0000-0000-0000-000000000000",
+    "migrations_dir": "drizzle"
+  }],
+  "r2_buckets": [{
+    "binding": "BUCKET",
+    "bucket_name": "luma-studio-private"
+  }],
+  "queues": {
+    "producers": [{
+      "binding": "LUMA_GENERATION_QUEUE",
+      "queue": "luma-generation"
+    }],
+    "consumers": [{
+      "queue": "luma-generation",
+      "max_batch_size": 1,
+      "max_batch_timeout": 1,
+      "max_retries": 6,
+      "retry_delay": 15,
+      "max_concurrency": 4,
+      "dead_letter_queue": "luma-generation-dlq"
+    }]
+  },
+  "triggers": { "crons": ["* * * * *"] }
+}

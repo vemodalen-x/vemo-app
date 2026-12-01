@@ -35,7 +35,7 @@ export function forgetGeneration(project: string, id: string) {
 async function readJob(response: Response) {
   const data = await response.json().catch(() => null) as (Partial<GenerationJob> & {code?: string}) | null;
   if (!response.ok) throw new GenerationError(data?.error ?? '暂时无法连接成片服务。', response.status, data?.code);
-  if (!data || !data.state || !['running', 'succeeded', 'failed'].includes(data.state)) {
+  if (!data || !data.state || !['queued', 'running', 'succeeded', 'failed'].includes(data.state)) {
     throw new GenerationError('生成服务返回了未知状态。', 502);
   }
   return data as GenerationJob;
@@ -69,7 +69,7 @@ export async function downloadGeneration(job: GenerationJobKey, signal?: AbortSi
 export async function awaitGeneration(job: SavedGeneration, signal: AbortSignal) {
   for (;;) {
     const result = await readGeneration(job, signal);
-    if (result.state !== 'running') return result;
+    if (result.state !== 'running' && result.state !== 'queued') return result;
     await new Promise<void>((resolve, reject) => {
       const cancel = () => {clearTimeout(timer);reject(signal.reason);};
       const timer = setTimeout(() => {signal.removeEventListener('abort', cancel);resolve();}, 5000);

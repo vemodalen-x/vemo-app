@@ -8,19 +8,22 @@ export type CloudEnv = {
   LUMA_CLOUD_DAILY_UNITS?: string;
   LUMA_CLOUD_VISITOR_UNITS?: string;
   LUMA_CLOUD_CONCURRENCY?: string;
+  LUMA_CLOUD_QUEUE_LIMIT?: string;
+  LUMA_GENERATION_QUEUE?: Queue<{ id: string }>;
 };
 
 export const jobIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const jobTokenHeader = 'X-Luma-Job-Token';
 export const jobLifetimeMs = 60 * 60 * 1000;
+export const editInputKey = (id: string) => 'edit-inputs/' + id;
 const dayMs = 86_400_000;
 const encoder = new TextEncoder();
 const objectKey = (id: string) => 'edit-results/' + id;
 
 export type JobIdentity = { id: string; token: string };
-type Operation = { id: string; tracked: boolean; requestId: string };
+export type Operation = { id: string; tracked: boolean; requestId: string };
 type Row = {
-  id: string; state: 'running' | 'succeeded' | 'failed' | 'expired';
+  id: string; state: 'staging' | 'queued' | 'running' | 'succeeded' | 'failed' | 'expired';
   lease_until: number; expires_at: number;
   model: string | null; requested_size: string | null; failure: string | null;
 };
@@ -29,7 +32,7 @@ export function cloudReady(env: CloudEnv) {
   return env.LUMA_CLOUD_ENABLED !== '0' && !!env.PIKSO_API_KEY && !!env.DB;
 }
 
-function cap(value: string | undefined, fallback: number, upper: number) {
+export function cap(value: string | undefined, fallback: number, upper: number) {
   if (!value?.trim()) return fallback;
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 0 ? Math.min(parsed, upper) : fallback;
@@ -62,15 +65,16 @@ export function logOperation(requestId: string, type: string, state: string, sta
   console.log(JSON.stringify({ requestId, operation: type, state, durationMs: Date.now() - startedAt }));
 }
 
-export async function reserveOperation(env: CloudEnv, request: Request, kind: 'standard' | 'high' | 'vision', job?: JobIdentity): Promise<Operation | Response> {
+export async function reserveOperation(env: CloudEnv, request: Request, kind: 'standard' | 'high' | 'vision', job?: JobIdentity, queue = false): Promise<Operation | Response> {
   if (!cloudReady(env) || !env.DB || !env.PIKSO_API_KEY) return unavailable();
-  if (job && !env.BUCKET) return unavailable();
+  if ((job && !env.BUCKET) || (queue && (!job || !env.LUMA_GENERATION_QUEUE))) return unavailable();
   const id = job?.id ?? crypto.randomUUID();
   const requestId = crypto.randomUUID();
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
   const units = kind === 'high' ? 3 : 1;
-  const active = cap(env.LUMA_CLOUD_CONCURRENCY, 4, 50);
+  const active = queue ? cap(env.LUMA_CLOUD_QUEUE_LIMIT, 16, 80) : cap(env.LUMA_CLOUD_CONCURRENCY, 4, 50);
+  const capacity = queue ? "state IN ('staging', 'queued') AND expires_at > ?" : "state = 'running' AND lease_until > ?";
   const daily = cap(env.LUMA_CLOUD_DAILY_UNITS, 80, 5000);
   const visitor = cap(env.LUMA_CLOUD_VISITOR_UNITS, 12, 500);
   try {
@@ -78,12 +82,12 @@ export async function reserveOperation(env: CloudEnv, request: Request, kind: 's
     const actor = await actorKey(env.PIKSO_API_KEY, day, request);
     const claim = await env.DB.prepare(`
       INSERT INTO cloud_operation (id, token_hash, day, actor, kind, units, state, started_at, lease_until, expires_at)
-      SELECT ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE (SELECT COALESCE(SUM(units), 0) FROM cloud_operation WHERE day = ?) + ? <= ?
         AND (SELECT COALESCE(SUM(units), 0) FROM cloud_operation WHERE day = ? AND actor = ?) + ? <= ?
-        AND (SELECT COUNT(*) FROM cloud_operation WHERE state = 'running' AND lease_until > ?) < ?
+        AND (SELECT COUNT(*) FROM cloud_operation WHERE ${capacity}) < ?
       ON CONFLICT(id) DO NOTHING
-    `).bind(id, tokenHash, day, actor, kind, units, now, now + (kind === 'vision' ? 25_000 : 205_000),
+    `).bind(id, tokenHash, day, actor, kind, units, queue ? 'staging' : 'running', now, now + (queue ? 30_000 : kind === 'vision' ? 25_000 : 205_000),
       now + jobLifetimeMs, day, units, daily, day, actor, units, visitor, now, active).run();
     if (claim.meta.changes) return { id, tracked: !!job, requestId };
     if (job && await env.DB.prepare('SELECT id FROM cloud_operation WHERE id = ? AND token_hash = ?').bind(id, tokenHash).first()) {
@@ -126,7 +130,7 @@ export async function clearExpiredOperations(env: CloudEnv, now = Date.now()) {
   const { results } = await env.DB.prepare('SELECT id, token_hash FROM cloud_operation WHERE expires_at < ? AND day < ? LIMIT 32')
     .bind(now, cutoff).all<{id: string; token_hash: string}>();
   if (env.BUCKET) {
-    const objects = results.filter(row => row.token_hash).map(row => objectKey(row.id));
+    const objects = results.filter(row => row.token_hash).flatMap(row => [objectKey(row.id), editInputKey(row.id)]);
     if (objects.length) await env.BUCKET.delete(objects);
   }
   if (results.length) {
@@ -142,11 +146,13 @@ export async function getGenerationJob(request: Request, env: CloudEnv, id: stri
     const row = await env.DB.prepare('SELECT id,state,lease_until,expires_at,model,requested_size,failure FROM cloud_operation WHERE id = ? AND token_hash = ?')
       .bind(id, await hash(job.token)).first<Row>();
     if (!row) return apiReply({ error: '找不到这次生成。', code: 'job_not_found' }, 404);
-    if (row.expires_at <= Date.now()) return apiReply({ error: '成片恢复期限已过。', code: 'job_expired' }, 410);
+    if (row.state === 'expired' || row.expires_at <= Date.now()) return apiReply({ error: '成片恢复期限已过。', code: 'job_expired' }, 410);
     const timedOut = row.state === 'running' && row.lease_until <= Date.now();
+    const lostUpload = row.state === 'staging' && row.lease_until <= Date.now();
     if (!file) {
-      return apiReply({ id, state: timedOut ? 'failed' : row.state, model: row.model, requestedSize: row.requested_size,
-        error: timedOut ? '处理连接已结束，可以重新生成。' : row.failure });
+      const state = timedOut || lostUpload ? 'failed' : row.state === 'staging' ? 'queued' : row.state;
+      return apiReply({ id, state, model: row.model, requestedSize: row.requested_size,
+        error: lostUpload ? '上传未完成，可以重新提交。' : timedOut ? '处理连接已结束，可以重新生成。' : row.failure });
     }
     if (row.state !== 'succeeded' || !env.BUCKET) return apiReply({ error: '暂没有可下载成片。', code: 'result_unavailable' }, 404);
     const image = await env.BUCKET.get(objectKey(id));

@@ -11,7 +11,7 @@ export const apiPaths = {
 } as const;
 
 export type ApiError = { error: string };
-export type GenerationStatus = { ready: boolean; requiresSignIn: false };
+export type GenerationStatus = { ready: boolean; requiresSignIn: false; delivery?: 'queue' };
 export type CopilotConfig = { cloud: boolean; model: string | null };
 
 export type GenerationInput = {
@@ -31,7 +31,7 @@ export type VisionResult = { schema: typeof analysisSchema; model: string; notes
 export type GenerationJobKey = { id: string; token: string };
 export type GenerationJob = {
   id: string;
-  state: 'running' | 'succeeded' | 'failed';
+  state: 'queued' | 'running' | 'succeeded' | 'failed';
   model: string | null;
   requestedSize: string | null;
   error: string | null;

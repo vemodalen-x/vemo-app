@@ -26,7 +26,7 @@
 
 - `strength` 取值 0–100，`exposure` 为 −1 至 1 EV，`temp` 为 −100 至 100。
 - multipart 总量上限为 10 MiB + 64 KiB。高规格请求的长边上限为 3840，像素预算约 829 万。实际尺寸由 Provider 返回，可能与 `requestedSize` 不同。显示时用浏览器解码的实际尺寸。
-- Provider 请求使用服务端预设生成模型与提示词。一张成片以 JPEG、PNG 或 WebP data URL 返回，格式取决于实际响应。当前为同步调用，Provider 调用超时上限 180 秒，平台或网络可提前中断。
+- Provider 请求使用服务端预设生成模型与提示词。一张成片以 JPEG、PNG 或 WebP data URL 返回，格式取决于实际响应。当前为在 Sites 可同步调用，独立队列 Worker 异步接受已登记任务。Provider 调用超时上限 180 秒，平台或网络可提前中断。
 - 本地文件验证和云端编辑使用同一套配方 ID。自适应配方的动态效果主要由参考 JPEG 表达，后端据通用自适应配方构建提示词。
 
 ### 构图复核请求
@@ -74,11 +74,11 @@ npx wrangler deploy --config wrangler.api.jsonc --dry-run --outdir /tmp/luma-api
 
 | 方法和路径 | 返回 |
 |---|---|
-| `GET /api/v1/generation-jobs/{id}` | 带任务令牌查询 `running / succeeded / failed`，以及模型、目标尺寸或错误 |
+| `GET /api/v1/generation-jobs/{id}` | 带任务令牌查询 `queued / running / succeeded / failed`，以及模型、目标尺寸或错误 |
 | `GET /api/v1/generation-jobs/{id}/result` | 带任务令牌读取 JPEG、PNG 或 WebP。成片可在登记后的一小时内恢复 |
 
-任务结果不会永久保留。令牌不出现在 URL 中，原图和参考图不写入 D1/R2。R2 仅暂存已完成的成片。一小时后拒绝访问，由后续生成请求分批清理对象；低流量环境的物理删除可能延后。发布环境如需严格的物理清理时间，应配置对象过期策略或定时清理。
+任务结果不会永久保留。令牌不出现在 URL 中，同步提交只暂存成片，队列提交还会在私有 R2 短期保存输入。一小时后拒绝访问，由后续生成请求分批清理对象；低流量环境的物理删除可能延后。发布环境如需严格的物理清理时间，应配置对象过期策略或定时清理。
 
-目前 POST 在请求内等待 Provider。刷新后可查到已完成结果，连接过早终止则可能只看到运行租约过期。后台队列与重启后接续处理需要托管队列或执行器，列为后续部署能力。前后端仍可通过同域代理逐步拆分。
+Sites 部署中，POST 在请求内等待 Provider。独立 API 绑定 Queue 时，带任务令牌的提交返回 HTTP 202。原图及参考图暂存在私有 R2，队列消息只携带任务 ID。后端继续处理，不依赖浏览器保持连接。未带任务头的兼容请求仍同步执行。部署和状态边界见 [后台成片队列](generation-queue.md)。
 
 独立部署将 D1 与 R2 分别绑定为 `DB` 和 `BUCKET`。先应用 `drizzle/` 中的迁移，再设置 Provider 密钥。可用 `LUMA_CLOUD_ENABLED=0` 停止新云端调用。即使不配云资源，浏览器取景、滤镜和项目仍可使用。契约格式见 [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html)。

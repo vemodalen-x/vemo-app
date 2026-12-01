@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
   title: Luma Studio API
-  version: "1.1.0"
+  version: "1.2.0"
   description: >
     HTTP contract for the current Sites and standalone API entries.
     Browser clients use the same public origin. The POST operations check Origin.
@@ -25,6 +25,7 @@ paths:
                 properties:
                   ready: {type: boolean}
                   requiresSignIn: {const: false}
+                  delivery: {const: queue, description: Background queue binding is available}
   /api/copilot/config:
     get:
       operationId: getCopilotConfig
@@ -92,7 +93,7 @@ paths:
       operationId: generateImage
       summary: Edit a photo with a LUT-rendered image as a colour reference
       description: >
-        Synchronous provider dispatch. A paired idempotency key and job token return
+        Synchronous on Sites. The standalone API with a Queue binding accepts durable jobs. A paired idempotency key and job token return
         tracked metadata with a recoverable binary result. Each JPEG is limited to
         5 MiB and 12 million pixels. The total body limit is 10551296 bytes.
       parameters:
@@ -163,6 +164,11 @@ paths:
                         pattern: '^[0-9]+x[0-9]+$'
         "400": {$ref: "#/components/responses/BadRequest"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "202":
+          description: Durable queue job accepted
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GenerationJob"}
         "409": {$ref: "#/components/responses/JobConflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
@@ -233,7 +239,7 @@ components:
       required: [id, state, model, requestedSize, error]
       properties:
         id: {type: string, format: uuid}
-        state: {enum: [running, succeeded, failed]}
+        state: {enum: [queued, running, succeeded, failed]}
         model: {type: [string, "null"]}
         requestedSize: {type: [string, "null"]}
         error: {type: [string, "null"]}

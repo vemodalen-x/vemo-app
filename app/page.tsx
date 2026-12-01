@@ -95,6 +95,7 @@ export default function Studio(){
  const copilot=useCopilot(personal,dialog==='inspiration'||dialog==='composition'||dialog==='camera',dialog==='camera');
  const [exporting,setExporting]=useState(false);
  const exportLock=useRef(false);
+ const [backgroundGeneration,setBackgroundGeneration]=useState(false);
  const [generationPreset,setGenerationPreset]=useState<GenerationPreset>(defaultGenerationPreset);
  const input=useRef<HTMLInputElement>(null),version=useRef(0),jobLock=useRef(false),gradeVersion=useRef(0),dragDepth=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const selected=recipe.id,preset=!!photo?.sample&&selected==='warm'&&adj.strength===75&&adj.temp===0&&adj.exposure===0;
@@ -424,7 +425,7 @@ export default function Studio(){
  },[dialog,photo,projectKey,fingerprint,placeResult]);
  const generate=async()=>{
   if(!photo||!ready||jobLock.current||busy)return;
-  jobLock.current=true;setBusy(true);setJobError('');
+  jobLock.current=true;setBusy(true);setJobError('');setBackgroundGeneration(false);
   const rev=gradeVersion.current;
   const settings=generationPresets[generationPreset];
   let job:SavedGeneration|undefined;
@@ -438,7 +439,17 @@ export default function Studio(){
     const input={original:originalJpeg,reference:referenceJpeg,recipe:recipe.id,
       adjust:adj,preset:generationPreset,width:photo.width,height:photo.height};
     const result=await submitGeneration(input,job);
-    await placeResult(job,result,rev);
+    if(result.state==='queued'){
+      setBackgroundGeneration(true);
+      say('任务已进入后台队列，可以离开页面。');
+      const controller=new AbortController();
+      const limit=setTimeout(()=>controller.abort(),215_000);
+      try { await placeResult(job,await awaitGeneration(job,controller.signal),rev,controller.signal); }
+      catch (error) {
+        if (controller.signal.aborted) throw new Error('任务仍在后台处理，可稍后恢复成片。');
+        throw error;
+      } finally { clearTimeout(limit);setBackgroundGeneration(false); }
+    }else await placeResult(job,result,rev);
   }catch(e){
     if(job&&e instanceof GenerationError&&e.status<500&&e.status!==409)forgetGeneration(projectKey,job.id);
     if(rev===gradeVersion.current)setJobError(e instanceof TypeError
@@ -662,7 +673,7 @@ export default function Studio(){
       <p>确认后，原图和 LUT 应用图将发送至 Pikso。本次生成由工作台的 Pikso 账户结算。</p>
       <button className="primary" disabled={busy||!photo} onClick={generate}><Sparkles className={busy?'working-icon':undefined} size={16}/>{busy?'正在生成光影…':output?'按当前规格重新生成':'确认并生成 AI 成片'}</button>
       {!busy&&!output&&jobError&&loadGeneration(projectKey,fingerprint)&&<button className="secondary" type="button" onClick={recoverGeneration}>恢复上次成片</button>}
-      {busy&&<p role="status" className="generation-progress">正在处理或恢复成片。完成的成片可在一小时内恢复。</p>}
+      {busy&&<p role="status" className="generation-progress">{backgroundGeneration?'已提交后台队列。离开页面后，可回到当前项目恢复成片。':'正在处理或恢复成片。完成的成片可在一小时内恢复。'}</p>}
     </>:<p className="service-info">AI 生成暂不可用。你仍可预览和下载 LUT 应用图。</p>}
     <details><summary>查看光影指令</summary><p className="prompt">{editingPrompt(recipe,adj)}</p></details>
     {jobError&&<p role="alert" className="error">{jobError}</p>}
