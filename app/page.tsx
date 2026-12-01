@@ -1,6 +1,6 @@
 'use client';
 import {lazy,Suspense,useState,useEffect,useRef,useCallback,type ChangeEvent,type ReactNode} from 'react';
-import {Aperture,PanelsTopLeft,Layers3,CircleHelp,Upload,Maximize,Minimize,Columns2,SlidersHorizontal,Check,Sparkles,Download,RotateCcw,Activity,X,ChevronsLeftRight,Film,Camera,ImagePlus,FolderOpen,Focus,Scan,ChevronRight} from 'lucide-react';
+import {Aperture,PanelsTopLeft,Layers3,CircleHelp,Upload,Maximize,Minimize,Columns2,SlidersHorizontal,Check,Sparkles,Download,RotateCcw,Activity,X,ChevronsLeftRight,Film,Camera,ImagePlus,FolderOpen,Focus,Scan,ChevronRight,Undo2,Redo2} from 'lucide-react';
 import {Gallery} from './gallery';
 import {exampleAsset,lookExample,LookGallery,LookStudy,type LookExample} from './look-gallery';
 import {lookDescription} from './luts/look-copy';
@@ -14,6 +14,7 @@ import {loadLookBank} from './luts/bank';
 import {fallbackOptions,readRecommendationPixels,type Recommendation} from './luts/recommend';
 import {resolveRecommendations,type RecommendationRequest} from './luts/resolve-recommendations';
 import RecommendationWorker from './luts/recommendation.worker?worker';
+import type {RecommendationReply,RecommendationTask} from './luts/recommendation.worker';
 import type {InspirationMatch,InspirationBoard} from './luts/inspiration';
 import {checkPhotoFile,photoFileTypes,readImage} from './photo-file';
 import defaultInspiration from './luts/inspiration-defaults.json';
@@ -23,7 +24,12 @@ import {RecommendationNotes} from './luts/recommendation-notes';
 import {sampleToneIndex,ToneLibrary,type ToneSelection} from './tone-library';
 import {isToneId} from './luts/tones';
 import {useCopilot} from './copilot/use-copilot';
-import {generateImage,getGenerationStatus} from './api-client';
+import {getGenerationStatus} from './api-client';
+import {awaitGeneration,downloadGeneration,forgetGeneration,GenerationError,loadGeneration,rememberGeneration,submitGeneration,type SavedGeneration} from './generation-session';
+import {ProjectPanel} from './project-panel';
+import type {GenerationJob} from '../domain/api-contract';
+import {gradeOf,listProjects,readProjectImage,recipeOf,type Project,type ProjectGrade} from './project-store';
+import {useStudioProject} from './use-studio-project';
 import {CopilotBoundary} from './copilot/Boundary';
 import type {Plan} from './copilot/recommend';
 import './copilot/copilot.css';
@@ -31,8 +37,8 @@ import {defaultGenerationPreset,generationPresets,generationSize,maxGenerationIn
 type DemoSelection={look:Recipe;sample:LookExample};
 const CompositionPanel=lazy(()=>import('./copilot/CompositionPanel'));
 const LibraryPanel=lazy(()=>import('./copilot/LibraryPanel'));
-type Photo={original:File|string;canvas:HTMLCanvasElement;small:HTMLCanvasElement;file:string;width:number;height:number;sample:boolean;sourceOnly:boolean;demo?:DemoSelection};
-type Dialog='help'|'generation'|'inspiration'|'look-study'|'camera'|'composition'|'copilot-settings'|'capture-reference'|null;
+type Photo={original:File|string;canvas:HTMLCanvasElement;small:HTMLCanvasElement;file:string;width:number;height:number;sample:boolean;sourceOnly:boolean;sceneId?:string;demo?:DemoSelection};
+type Dialog='help'|'generation'|'inspiration'|'look-study'|'camera'|'composition'|'copilot-settings'|'capture-reference'|'projects'|null;
 type Pair='original-lut'|'original-ai'|'lut-ai';
 type ReferencePhoto={canvas:HTMLCanvasElement;thumbnail:string;name:string};
 type AIResult={url:string;width:number;height:number;requestedSize?:string;modelLabel?:string};
@@ -58,7 +64,7 @@ function Modal({name,close,children,wide=false}:{name:string;close:()=>void;chil
  return <dialog ref={ref} className={wide?"wide-modal":undefined} aria-label={name} onCancel={close} onClick={e=>{if(e.target===e.currentTarget){const rect=e.currentTarget.getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)close();}}}><div className="modal-head"><h2>{name}</h2><button className="icon-btn" onClick={close} aria-label="关闭"><X/></button></div>{children}</dialog>;
 }
 function Slider({label,value,min,max,step=1,formatted,change}:{label:string;value:number;min:number;max:number;step?:number;formatted:string;change:(value:number)=>void}){
- return <label className="slider"><span>{label}<output>{formatted}</output></span><input type="range" min={min} max={max} step={step} value={value} onChange={e=>change(+e.target.value)} style={{'--progress':(value-min)/(max-min)*100+'%'} as React.CSSProperties}/></label>;
+ return <label className="slider"><span>{label}<output>{formatted}</output></span><input type="range" aria-label={label} min={min} max={max} step={step} value={value} onChange={e=>change(+e.target.value)} style={{'--progress':(value-min)/(max-min)*100+'%'} as React.CSSProperties}/></label>;
 }
 export default function Studio(){
  const [tab,setTab]=useState<'studio'|'library'|'samples'>('studio'),[photo,setPhoto]=useState<Photo|null>(null),[baseUrl,setBaseUrl]=useState('/'+picture),[recipe,setRecipe]=useState<Recipe>(baseRecipes[0]),[ranked,setRanked]=useState<{options:Recommendation[];close:boolean}>({options:fallbackOptions,close:false});
@@ -71,6 +77,7 @@ export default function Studio(){
  const [match,setMatch]=useState<InspirationMatch|null>(null),[adaptive,setAdaptive]=useState(false);
  const [pair,setPair]=useState<Pair>('original-lut');
  const [recommendationThumbs,setRecommendationThumbs]=useState<Record<string,string>>({});
+ useEffect(()=>()=>{for(const url of Object.values(recommendationThumbs))if(url.startsWith('blob:'))URL.revokeObjectURL(url);},[recommendationThumbs]);
  const [libraryFamily,setLibraryFamily]=useState('all');
  const [libraryTone,setLibraryTone]=useState<ToneSelection|null>(null);
  const [studyLook,setStudyLook]=useState<Recipe|null>(null);
@@ -92,9 +99,13 @@ export default function Studio(){
  const input=useRef<HTMLInputElement>(null),version=useRef(0),jobLock=useRef(false),gradeVersion=useRef(0),dragDepth=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const selected=recipe.id,preset=!!photo?.sample&&selected==='warm'&&adj.strength===75&&adj.temp===0&&adj.exposure===0;
  const say=useCallback((message:string)=>{setNotice(message);if(timer.current)clearTimeout(timer.current);timer.current=setTimeout(()=>setNotice(''),4600);},[]);
+ const projects = useStudioProject(say);
+ const {activate:activateProject, setGrade:setProjectGrade, undoRedo}=projects;
+ const gradeRef=useRef({recipe,adjustment:adj});
+ gradeRef.current={recipe,adjustment:adj};
  useEffect(()=>()=>{if(timer.current)clearTimeout(timer.current)},[]);
  useEffect(()=>()=>{if(baseUrl.startsWith('blob:'))URL.revokeObjectURL(baseUrl)},[baseUrl]);
- const load=useCallback(async(file?:File,startOriginal=false,demo?:DemoSelection,cameraLook?:CameraLook,plan?:Plan)=>{
+ const load=useCallback(async(file?:File,startOriginal=false,demo?:DemoSelection,cameraLook?:CameraLook,plan?:Plan,stored?:Project,importing=false,sceneId?:string)=>{
   const v=++version.current;gradeVersion.current++;setLoading(true);
   let url=demo?exampleAsset(demo.look.id,'original',demo.sample):'/'+picture;
   try{
@@ -108,8 +119,11 @@ export default function Studio(){
    if(v!==version.current)return;
    manualLook.current=!!cameraLook;
    if(cameraLook){setRecipe(cameraLook.recipe);setAdj(cameraLook.adjustment);}
+   const grade=cameraLook??{recipe:baseRecipes[0],adjustment:defaults};
+   gradeRef.current=grade;
+   activateProject(file,gradeOf(grade.recipe,grade.adjustment),stored,importing,sceneId);
    setBaseUrl(originalPreview?URL.createObjectURL(originalPreview):url);
-   setPhoto({original:file??url,canvas,small,width:img.naturalWidth,height:img.naturalHeight,file:file?.name??(demo?demo.look.id+'.webp':'ALPINE_001.JPG'),sample:!file&&!demo,sourceOnly:startOriginal,demo});
+   setPhoto({original:file??url,canvas,small,width:img.naturalWidth,height:img.naturalHeight,file:file?.name??(demo?demo.look.id+'.webp':'ALPINE_001.JPG'),sample:!file&&!demo,sourceOnly:startOriginal,sceneId:!file&&!demo?'s1':stored?.sceneId??sceneId,demo});
    setShotPlan(plan??null);setShotAccepted(false);
    setAnalysis(m);setCompare(false);setSplit(50);setOutput(null);setJobError('');
    if(file||demo){
@@ -121,7 +135,7 @@ export default function Studio(){
 
   }catch(e){if(v===version.current)say((e as Error).message);}
   finally{if(file&&url.startsWith('blob:'))URL.revokeObjectURL(url);if(v===version.current)setLoading(false);}
- },[say]);
+ },[say,activateProject]);
  useEffect(()=>{
    const sync=()=>{
      const hash=location.hash;
@@ -154,7 +168,7 @@ export default function Studio(){
    if(target==='library')selectTone(libraryTone);
    else location.hash=target;
  };
- const tryScene=async(path:string,name:string)=>{try{const r=await fetch(path);if(!r.ok)throw Error();const blob=await r.blob();await load(new File([blob],name,{type:'image/jpeg'}),true);}catch{say('样片暂时无法读取，请重试。')}};
+ const tryScene=async(path:string,name:string)=>{try{const r=await fetch(path);if(!r.ok)throw Error();const blob=await r.blob();await load(new File([blob],name,{type:'image/jpeg'}),true,undefined,undefined,undefined,undefined,false,/^S[1-8](?=-)/.exec(name)?.[0].toLowerCase());}catch{say('样片暂时无法读取，请重试。')}};
  useEffect(()=>{
    if(tab==='samples'||bankReady!==null)return;
    let active=true;
@@ -165,7 +179,22 @@ export default function Studio(){
    if(!studioOpened)return;
    if(!initialStudioLoad.current){
      initialStudioLoad.current=true;
-     if(!photo)void load();
+     if (!photo) {
+       const initial=version.current;
+       void (async ()=>{
+         try {
+           const [last]=await listProjects();
+           if(version.current!==initial)return;
+           if(last){
+             const file=await readProjectImage(last);
+             if(version.current!==initial)return;
+             const recipe=recipeOf(last.grade);
+             if(file&&recipe){await load(file,false,undefined,{recipe,adjustment:last.grade.adjustment},undefined,last);return;}
+           }
+         } catch { /* The built-in sample still works in browsers that disable storage. */ }
+         if(version.current===initial)await load();
+       })();
+     }
    }
  },[studioOpened,load,photo]);
  useEffect(()=>{
@@ -187,18 +216,24 @@ export default function Studio(){
      reference: reference ? readRecommendationPixels(reference.canvas) : null,
      boards: mode==='auto' ? boards.map(board=>({...board,photos:board.photos.map(photo=>({...photo,thumbnail:'',preview:undefined}))})) : null,
      pinned,
+     sceneId:photo.sceneId,
    };
    let worker: Worker | undefined;
    let active=true;
 
-   const apply = (result: ReturnType<typeof resolveRecommendations>) => {
+   const edge=window.matchMedia('(max-width: 760px)').matches?144:208;
+   const apply = (result: ReturnType<typeof resolveRecommendations>, previews?: Record<string,Blob>|null) => {
      if(!active)return;
-     const edge=window.matchMedia('(max-width: 760px)').matches?144:208;
-     const mini=canvasOf(photo.small,photo.small.width,photo.small.height,edge);
-     const target=document.createElement('canvas'), images:Record<string,string>={};
-     for(const option of result.options){
-       grade(mini,target,option.look,{...defaults,strength:option.strength});
-       images[option.look.id]=target.toDataURL('image/jpeg',.87);
+     const images:Record<string,string>={};
+     if(previews){
+       for(const [id,blob] of Object.entries(previews))images[id]=URL.createObjectURL(blob);
+     }else{
+       const mini=canvasOf(photo.small,photo.small.width,photo.small.height,edge);
+       const target=document.createElement('canvas');
+       for(const option of result.options){
+         grade(mini,target,option.look,{...defaults,strength:option.strength});
+         images[option.look.id]=target.toDataURL('image/jpeg',.87);
+       }
      }
      const match=result.match;
      const displayBoard=match&&boards.find(board=>board.id===match.board.id);
@@ -213,8 +248,11 @@ export default function Studio(){
      if(manualLook.current)return;
      const top=result.options[0];
      gradeVersion.current++;
-     setRecipe(demo?.look??top.look);
-     setAdj({...defaults,strength:demo?.sample.strength??(photo.sourceOnly&&!reference&&!pinned?0:top.strength)});
+     const nextRecipe=demo?.look??top.look;
+     const nextAdjustment={...defaults,strength:demo?.sample.strength??(photo.sourceOnly&&!reference&&!pinned?0:top.strength)};
+     gradeRef.current={recipe:nextRecipe,adjustment:nextAdjustment};
+     setRecipe(nextRecipe);setAdj(nextAdjustment);
+     setProjectGrade(nextRecipe,nextAdjustment,undefined,false);
      setOutput(null);setJobError('');
    };
 
@@ -222,15 +260,18 @@ export default function Studio(){
    if(bankReady){
      try{
        worker=new RecommendationWorker();
-       worker.onmessage=event=>{
+       worker.onmessage=(event:MessageEvent<RecommendationReply|null>)=>{
          worker?.terminate();
-         apply(event.data ?? resolveRecommendations(request,false));
+         if(event.data)apply(event.data.result,event.data.previews);
+         else apply(resolveRecommendations(request,false));
        };
        worker.onerror=()=>{
          worker?.terminate();
          if(active)apply(resolveRecommendations(request,false));
        };
-       worker.postMessage(request);
+       const preview=typeof OffscreenCanvas==='function'?readRecommendationPixels(photo.small,edge):undefined;
+       const task:RecommendationTask={...request,preview};
+       worker.postMessage(task);
      }catch{
        worker?.terminate();
        apply(resolveRecommendations(request,false));
@@ -239,12 +280,37 @@ export default function Studio(){
      apply(resolveRecommendations(request,false));
    }
    return ()=>{active=false;worker?.terminate()};
- },[photo,reference,bankReady,personal,mode,pinned,studioOpened]);
+ },[photo,reference,bankReady,personal,mode,pinned,studioOpened,setProjectGrade]);
  useEffect(()=>{if(!wide)return;const handler=(e:KeyboardEvent)=>{if(e.key==='Escape')setWide(false)};window.addEventListener('keydown',handler);const old=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',handler);document.body.style.overflow=old}},[wide]);
- const change=(patch:Partial<Adjust>)=>{manualLook.current=true;gradeVersion.current++;setAdj(a=>({...a,...patch}));setOutput(null);setJobError('');};
- const pick=(r:Recipe,strength=defaults.strength)=>{
+ const applyGrade=useCallback((nextRecipe:Recipe,adjustment:Adjust,rememberChange=true,group?:string)=>{
    manualLook.current=true;gradeVersion.current++;
-   setRecipe(r);setAdj({...defaults,strength});setOutput(null);setJobError('');
+   gradeRef.current={recipe:nextRecipe,adjustment};
+   setRecipe(nextRecipe);setAdj(adjustment);setOutput(null);setJobError('');
+   if(rememberChange)setProjectGrade(nextRecipe,adjustment,group);
+ },[setProjectGrade]);
+ const historyStep=useCallback((direction:'undo'|'redo')=>{
+   const state=undoRedo(direction);
+   const nextRecipe=state&&recipeOf(state);
+   if(state&&nextRecipe)applyGrade(nextRecipe,state.adjustment,false);
+ },[undoRedo,applyGrade]);
+ useEffect(()=>{
+   if(tab!=='studio'||dialog)return;
+   const keys=(event:KeyboardEvent)=>{
+     const target=event.target as HTMLElement|null;
+     if(target?.closest('input,textarea,[contenteditable]')||!(event.metaKey||event.ctrlKey)||event.altKey||event.key.toLowerCase()!=='z')return;
+     event.preventDefault();
+     historyStep(event.shiftKey?'redo':'undo');
+   };
+   window.addEventListener('keydown',keys);
+   return()=>window.removeEventListener('keydown',keys);
+ },[tab,dialog,historyStep]);
+ const change=(patch:Partial<Adjust>)=>{
+   const {recipe,adjustment}=gradeRef.current;
+   const keys=Object.keys(patch);
+   applyGrade(recipe,{...adjustment,...patch},true,keys.length===1?keys[0]:undefined);
+ };
+ const pick=(r:Recipe,strength=defaults.strength)=>{
+   applyGrade(r,{...defaults,strength});
    go('studio');
    if(window.matchMedia('(max-width: 800px)').matches)window.scrollTo(0,0);
  };
@@ -328,27 +394,69 @@ export default function Studio(){
    setPinned(null);setMode('source');
  };
  const openAI=()=>{if(ready===false)setReady(null);setJobError('');setPair(output?'lut-ai':'original-lut');setDialog('generation');};
+ const projectKey=projects.project?.id??(typeof photo?.original==='string'?'built-in:'+photo.original:'unsaved');
+ const fingerprint=JSON.stringify(gradeOf(recipe,adj));
+ const placeResult=useCallback(async(job:SavedGeneration,result:GenerationJob,rev:number,signal?:AbortSignal)=>{
+   if(result.state!=='succeeded')throw new Error(result.error??'这次成片未完成，可以重新生成。');
+   if(rev!==gradeVersion.current||signal?.aborted)return;
+   const url=URL.createObjectURL(await downloadGeneration(job,signal));
+   try {
+     const image=await readImage(url);
+     if(rev!==gradeVersion.current||signal?.aborted){URL.revokeObjectURL(url);return;}
+     setOutput({url,width:image.naturalWidth,height:image.naturalHeight,requestedSize:result.requestedSize??undefined,modelLabel:result.model??undefined});
+     setPair('lut-ai');
+   } catch (error) {URL.revokeObjectURL(url);throw error;}
+ },[]);
+ useEffect(()=>()=>{if(output?.url.startsWith('blob:'))URL.revokeObjectURL(output.url);},[output]);
+ useEffect(()=>{
+   if(dialog!=='generation'||!photo||jobLock.current||output)return;
+   const saved=loadGeneration(projectKey,fingerprint);
+   if(!saved)return;
+   const controller=new AbortController();
+   const rev=gradeVersion.current;
+   setBusy(true);
+   void awaitGeneration(saved,controller.signal).then(result=>placeResult(saved,result,rev,controller.signal)).catch(error=>{
+     if(controller.signal.aborted||rev!==gradeVersion.current)return;
+     if(error instanceof GenerationError&&[404,410].includes(error.status))forgetGeneration(projectKey,saved.id);
+     setJobError(error instanceof Error?error.message:'这次成片暂时无法恢复。');
+   }).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
+   return()=>{controller.abort();if(!jobLock.current)setBusy(false);};
+ },[dialog,photo,projectKey,fingerprint,placeResult]);
  const generate=async()=>{
-  if(!photo||!ready||jobLock.current)return;
+  if(!photo||!ready||jobLock.current||busy)return;
   jobLock.current=true;setBusy(true);setJobError('');
   const rev=gradeVersion.current;
   const settings=generationPresets[generationPreset];
+  let job:SavedGeneration|undefined;
   try{
     const src=canvasOf(photo.canvas,photo.canvas.width,photo.canvas.height,settings.inputEdge);
     const [originalJpeg,referenceJpeg]=await Promise.all([
       generationJpeg(src),renderGradedJpeg(src,recipe,adj,.93,maxGenerationInputBytes),
     ]);
     if(rev!==gradeVersion.current)return;
-    const obj=await generateImage({original:originalJpeg,reference:referenceJpeg,recipe:recipe.id,
-      adjust:adj,preset:generationPreset,width:photo.width,height:photo.height});
-    const image=await readImage(obj.image);
-    if(rev===gradeVersion.current){
-      setOutput({url:obj.image,width:image.naturalWidth,height:image.naturalHeight,requestedSize:obj.requestedSize,modelLabel:settings.modelLabel});
-      setPair('lut-ai');
-    }else say('影调已更改，请按当前设置重新生成。');
+    job=rememberGeneration(projectKey,fingerprint);
+    const input={original:originalJpeg,reference:referenceJpeg,recipe:recipe.id,
+      adjust:adj,preset:generationPreset,width:photo.width,height:photo.height};
+    const result=await submitGeneration(input,job);
+    await placeResult(job,result,rev);
   }catch(e){
-    if(rev===gradeVersion.current)setJobError(e instanceof TypeError?'生成连接中断，请检查网络后重试。':(e as Error).message||'生成失败，请重试。');
+    if(job&&e instanceof GenerationError&&e.status<500&&e.status!==409)forgetGeneration(projectKey,job.id);
+    if(rev===gradeVersion.current)setJobError(e instanceof TypeError
+      ?'连接中断。可通过「恢复上次成片」查看此次任务。':(e as Error).message||'生成失败，请重试。');
   }finally{setBusy(false);jobLock.current=false;}
+ };
+ const recoverGeneration=async()=>{
+   const saved=loadGeneration(projectKey,fingerprint);
+   if(!saved||busy||jobLock.current)return;
+   const rev=gradeVersion.current;
+   jobLock.current=true;setBusy(true);setJobError('');
+   const abort=new AbortController();
+   const timer=setTimeout(()=>abort.abort(),215_000);
+   try{await placeResult(saved,await awaitGeneration(saved,abort.signal),rev,abort.signal);}
+   catch(e){
+     if(e instanceof GenerationError&&[404,410].includes(e.status))forgetGeneration(projectKey,saved.id);
+     if(rev===gradeVersion.current)setJobError(e instanceof Error?e.message:'暂时无法恢复此次成片。');
+   }finally{clearTimeout(timer);jobLock.current=false;setBusy(false);}
  };
  const showAISample=async()=>{
    const rev=gradeVersion.current;
@@ -383,6 +491,9 @@ export default function Studio(){
   <header className="top"><div className="top-inner"><a className="brand" href="#studio" onClick={()=>go('studio')} aria-label="Luma Studio 工作台"><img src="/favicon.svg" alt=""/><strong>Luma<span>Studio</span></strong></a>
   <nav aria-label="主导航"><button aria-current={tab==='studio'?'page':undefined} className={tab==='studio'?'nav-active':''} onClick={()=>go('studio')}><PanelsTopLeft/>工作台</button><button aria-current={tab==='library'?'page':undefined} className={tab==='library'?'nav-active':''} onClick={()=>go('library')}><Layers3/>滤镜库</button><button aria-current={tab==='samples'?'page':undefined} className={tab==='samples'?'nav-active':''} onClick={()=>go('samples')}><Film/>场景样片</button><a href="/studies"><Columns2/>风格对照</a></nav><button className="help" aria-label="使用指南" onClick={()=>setDialog('help')}><CircleHelp size={17}/><span>使用指南</span></button></div></header>
   <main id="studio" className={tab==='library'?'look-library-page':undefined}><div className="page-heading"><div><h1>{tab==='studio'?'影调工作台':tab==='samples'?'场景样片':'滤镜库'}<em>{tab==='studio'?'Film Lab':tab==='samples'?'Field Notes':'Film Library'}</em></h1><p>{tab==='studio'?'根据画面的光线与色彩，找到适合这张照片的影调。':tab==='samples'?'八张 AI 创作样片。打开照片，观察光线、颜色与影调配方。':'同一张照片，左边是原图，右边是调色后。点开可全屏比较。'}</p></div>{tab==='samples'?<a className="upload" href="/samples/Luma_Scene_Studies.zip" download><Download size={17}/>下载整套样片</a>:<div className="page-photo-actions"><button className="upload" onClick={()=>input.current?.click()} disabled={loading}><Upload size={17}/>{loading?'读取中…':'上传照片'}</button>{tab==='studio'&&<button className="secondary open-camera" onClick={()=>setDialog('camera')} disabled={loading}><Camera size={17}/>相机取景</button>}</div>}<input ref={input} hidden type="file" accept={photoFileTypes} onChange={inputChanged}/></div>
+  {tab==='studio'&&<div className="studio-project-bar"><button className="secondary" onClick={()=>{void projects.flush();setDialog('projects');}}><FolderOpen size={16}/>本机项目</button>
+    {projects.project&&<div><strong>{projects.project.title}</strong><small role="status">{projects.saveState==='saved'?'已保存到此设备':projects.saveState==='saving'?'正在保存…':'无法自动保存，请检查浏览器存储空间'}</small></div>}
+  </div>}
   {tab==='studio'?<div className="workspace">
   <section className={'viewer '+(wide?'expanded ':'')+(drag?'dragging':'')} aria-label="照片预览" onDragOver={e=>e.preventDefault()} onDragEnter={e=>{e.preventDefault();dragDepth.current++;setDrag(true)}} onDragLeave={()=>{if(--dragDepth.current<=0)setDrag(false)}} onDrop={e=>{e.preventDefault();dragDepth.current=0;setDrag(false);const f=e.dataTransfer.files[0];if(f)load(f)}}>
   <div className="photo-stage" style={photo?{'--photo-ratio':photo.width/photo.height} as React.CSSProperties:undefined}><img className="original-photo" src={baseUrl} alt={photo?.demo?.sample.title??(photo?.sample===false?'上传的原始照片':'金色晨光照亮山峰，山下的针叶林倒映在湖面上')}/><PhotoGrade source={wide?photo?.canvas:photo?.small} recipe={recipe} adjustment={adj} className="graded-photo"
@@ -392,7 +503,9 @@ export default function Studio(){
   {drag&&<div className="drop-cover"><Upload/>松开以导入照片</div>}</div>
   <div className="viewer-shortcuts"><a href="#adjustments" onClick={e=>{e.preventDefault();document.getElementById('adjustments')?.scrollIntoView({block:'start'})}}><SlidersHorizontal size={16}/>调色</a><a href="#recommended-looks" onClick={e=>{e.preventDefault();document.getElementById('recommended-looks')?.scrollIntoView({block:'start'})}}><Layers3 size={16}/>推荐滤镜</a></div>
   <div className="viewer-foot"><div className="file-meta"><Focus size={17}/><span>{photo?.file||'ALPINE_001.JPG'}</span><i/> <span>{photo?.width||1536} × {photo?.height||820}</span></div>{compareBtn}</div></section>
-  <aside className="panel" id="adjustments"><div className="panel-head"><h2><SlidersHorizontal size={19}/>调色面板</h2><button className="icon-btn" title="重置调节" aria-label="重置调节" onClick={()=>{change(defaults);say('已恢复当前配方的默认参数')}}><RotateCcw size={16}/></button></div>
+  <aside className="panel" id="adjustments"><div className="panel-head"><h2><SlidersHorizontal size={19}/>调色面板</h2><div className="studio-history">
+  {projects.project&&<><button className="icon-btn" aria-label="撤销调色" title="撤销调色" disabled={!projects.project.history.past.length} onClick={()=>historyStep('undo')}><Undo2 size={16}/></button><button className="icon-btn" aria-label="重做调色" title="重做调色" disabled={!projects.project.history.future.length} onClick={()=>historyStep('redo')}><Redo2 size={16}/></button></>}
+  <button className="icon-btn" title="重置调节" aria-label="重置调节" onClick={()=>{change(defaults);say('已恢复当前配方的默认参数')}}><RotateCcw size={16}/></button></div></div>
   <div className="panel-content"><div className="recipe-box"><div className="recipe-label"><Film size={14}/>{recipe.familyName??"当前影调"}</div><h3>{recipe.name}</h3><em>{recipe.en}</em><div className="film-mark" aria-hidden="true"><Aperture strokeWidth={.9}/></div></div>
   <div className="sliders"><Slider label="滤镜强度" value={adj.strength} min={0} max={100} formatted={adj.strength+'%'} change={v=>change({strength:v})}/><Slider label="曝光补偿" value={adj.exposure} min={-1} max={1} step={.1} formatted={(adj.exposure>0?'+':'')+adj.exposure.toFixed(1)+' EV'} change={v=>change({exposure:v})}/><Slider label="色温偏移" value={adj.temp} min={-100} max={100} formatted={(adj.temp>0?'+':'')+adj.temp} change={v=>change({temp:v})}/></div>
   <p className="recipe-description">{lookDescription(recipe)}{lookExample(recipe.id)&&<button className="recipe-example-link" onClick={()=>showStudy(recipe)}>查看配套样片</button>}</p>
@@ -423,9 +536,9 @@ export default function Studio(){
         <div className="inspiration-evidence-photos">
           {reference?<img src={reference.thumbnail} alt="单图参考"/>:match?.photos.map(photo=><img key={photo.id} src={photo.thumbnail} alt={photo.name} title={photo.name}/>)}
         </div>
-        <div><strong>{reference?'当前参考':match?.board.scene?'默认灵感':'我的灵感'}</strong>
+        <div><strong>{reference?'单图 · 光色参考':match?.kind==='manual'?'已指定灵感':match?.kind==='same-scene'?'同题材参考':'光色参考'}</strong>
           <p>{reference?'依据参考图色彩重排':match?.photos.map(photo=>match.board.scene?photo.name:photo.name.replace(/\.[^.]+$/,'')).join(' · ')}</p>
-          {match&&!reference&&<p>{match.board.scene&&!!personal?.length?'默认灵感更贴合这张照片。':''}{match.reason}</p>}
+          {match&&!reference&&<p>{match.board.scene?'默认灵感 · ':'我的灵感 · '}{match.reason}</p>}
         </div>
         {!reference&&match?.board.sourceUrl&&<a href={match.board.sourceUrl} target="_blank" rel="noreferrer">来源</a>}
       </div>}
@@ -461,6 +574,17 @@ export default function Studio(){
     </>}
   </section>}
   </main>
+  {dialog==='projects'&&<Modal name="本机项目" close={()=>setDialog(null)}>
+    <ProjectPanel current={projects.project} open={(record,file,importing)=>{
+      const nextRecipe=recipeOf(record.grade);
+      if(!nextRecipe){say('项目使用的滤镜无法加载。');return;}
+      setDialog(null);
+      void load(file,false,undefined,{recipe:nextRecipe,adjustment:record.grade.adjustment},undefined,record,importing);
+    }} snapshot={projects.snapshot} rename={projects.rename} apply={(grade:ProjectGrade)=>{
+      const nextRecipe=recipeOf(grade);
+      if(nextRecipe){applyGrade(nextRecipe,grade.adjustment);setDialog(null);say('已应用保存的版本');}
+    }} download={saveBlob}/>
+  </Modal>}
   {dialog==='help'&&<Modal name="使用指南" close={()=>setDialog(null)}><div className="guide"><h3><Upload/>导入照片</h3><p>点击「上传照片」，或将一张 JPG、PNG、WebP 照片拖到预览区。单张上限 25 MB。HEIC 能否导入取决于浏览器，无法打开时请转为 JPG。</p><h3><SlidersHorizontal/>确定影调</h3><p>自动追色先查找个人灵感组，空库时使用默认样片。找不到合适参考时会根据原图生成新配方。也可以上传单张参考图，或切换为按原图推荐。</p><h3><Sparkles/>生成或导出</h3><p>本地滤镜可直接导出 JPG，最长边为 3072 像素。AI 光影会保留画面构图，按选定影调调整光线。确认生成后会把原图和 LUT 应用图发送至 Pikso。</p></div><div className="dual"><button className="primary" onClick={()=>setDialog(null)}>返回工作台</button><button className="secondary" onClick={()=>setDialog('copilot-settings')}>Copilot 设置</button></div></Modal>}
   {dialog==='camera'&&<Modal name="相机取景" close={()=>setDialog(null)} wide>
     <CameraPreview initial={{recipe,adjustment:adj}} choices={bankReady?recipes:[...baseRecipes,...socialRecipes]}
@@ -537,7 +661,8 @@ export default function Studio(){
       </fieldset>
       <p>确认后，原图和 LUT 应用图将发送至 Pikso。本次生成由工作台的 Pikso 账户结算。</p>
       <button className="primary" disabled={busy||!photo} onClick={generate}><Sparkles className={busy?'working-icon':undefined} size={16}/>{busy?'正在生成光影…':output?'按当前规格重新生成':'确认并生成 AI 成片'}</button>
-      {busy&&<p role="status" className="generation-progress">Pikso 正在处理照片。高清成片可能需要几分钟，请保持页面开启。</p>}
+      {!busy&&!output&&jobError&&loadGeneration(projectKey,fingerprint)&&<button className="secondary" type="button" onClick={recoverGeneration}>恢复上次成片</button>}
+      {busy&&<p role="status" className="generation-progress">正在处理或恢复成片。完成的成片可在一小时内恢复。</p>}
     </>:<p className="service-info">AI 生成暂不可用。你仍可预览和下载 LUT 应用图。</p>}
     <details><summary>查看光影指令</summary><p className="prompt">{editingPrompt(recipe,adj)}</p></details>
     {jobError&&<p role="alert" className="error">{jobError}</p>}

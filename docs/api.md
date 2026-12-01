@@ -1,12 +1,12 @@
 # Luma Studio HTTP 接口
 
-[OpenAPI 3.1 规范文件](openapi.yaml)记录了当前运行的四个接口。本分支为它们提供相同路由、独立 Worker 入口和统一客户端。接口保持向后兼容，尚无版本化任务、账户、云灵感同步或服务端本地推荐接口。
+[OpenAPI 3.1 规范文件](openapi.yaml)记录了现有接口与本轮增加的成片恢复接口。Sites Worker 和独立入口使用同一路由。
 
 ## 接口一览
 
 | 方法和路径 | 输入 | 成功响应 | 作用 |
 |---|---|---|---|
-| `GET /api/status` | 无 | `{ "ready": false, "requiresSignIn": false }` | 判断 AI 成片是否配置。不会向 Provider 探测 |
+| `GET /api/status` | 无 | `{ "ready": false, "requiresSignIn": false }` | 判断 AI 成片是否配置。确认密钥、D1 和 R2 已绑定。不会向 Provider 探测 |
 | `GET /api/copilot/config` | 无 | `{ "cloud": false, "model": null }` | 判断构图云端复核是否开启 |
 | `POST /api/copilot/vision` | JSON，交给 Provider 的 JPEG data URL、候选 ID 数组和 `consent: true` | `{ "notes": {...}, "model": "...", "schema": 1 }` | 可选的高层场景、主体、光线和构图复核 |
 | `POST /api/generate` | multipart，`original`、`reference`、`recipe`、`adjust` 和可选尺寸、预设 | `{ "image": "data:image/…", "model": "...", "requestedSize": "1536x1024" }` | 生成一张 AI 风格成片 |
@@ -39,7 +39,7 @@
 }
 ```
 
-`image` 最多 300,000 个字符，服务端读取上限为 304,096 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。现有计数每个实例按访问 IP 十分钟最多五次，适合作为基础防护，部署多个实例仍需共享额度。
+`image` 最多 300,000 个字符，服务端读取上限为 304,096 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。配额与成片共享 D1 帐本，测试站默认每日 80 单位、每网络每日 12 单位、最多四个并发。
 
 ### 失败与回退
 
@@ -49,12 +49,12 @@
 | 403 | 同源检查未通过 | 检查公开 origin 与路由配置 |
 | 405 | 对提交接口使用不支持的请求方法 | 修正客户端 |
 | 413、415 | 大小或 multipart 类型不符合 | 保留原图，按限制准备提交图像 |
-| 429 | 当前用于云端复核实例的节流 | 保留本地建议，避免重复发起 |
+| 429 | 每日配额不足或云端并发已满 | 保留本地建议，避免重复发起 |
 | 502、504 | Provider 拒绝、异常、网络失败或超时 | 保留 LUT、裁剪和预览，用户可主动重试 |
 | 503 | 对应云能力未配置或未开启 | 隐藏或禁用对应云操作，本地功能仍可用 |
 | 404 | 独立 API 入口收到其他路径 | 使用已记录的接口路径 |
 
-当前部分 Provider 状态统一映射为 502，文本区分授权、额度或规格问题。客户端暂依赖 HTTP 状态和用户提示，没有稳定的机器错误码。平台代理也可能返回契约外的传输错误。正式客户端建议在后续兼容接口增加 `code`、`requestId`、`retryable` 和 `Retry-After`。
+当前部分 Provider 状态统一映射为 502，文本区分授权、额度或规格问题。成片与额度接口返回机器可读的 `code`。已登记操作可通过 `requestId` 对照日志。额度与并发拒绝携带 `Retry-After`。平台代理仍可能返回契约外的网络错误。
 
 ## 本地独立验证
 
@@ -68,15 +68,17 @@ npx wrangler deploy --config wrangler.api.jsonc --dry-run --outdir /tmp/luma-api
 
 未注入密钥时，两个 GET 返回云能力关闭。独立 Worker 默认不公开 workers.dev 与预览 URL。部署时通过平台控制台注入 `PIKSO_API_KEY`，如需禁用云端构图复核可设 `LUMA_COPILOT_CLOUD=0`。独立 Worker 需要分配处于现有公开域名网关之后的受控路由。高规格真实生成只在有授权和预算的测试环境中验收。
 
-## 后续接口提案
+## 任务恢复
 
-下表是演进设计。OpenAPI 文件仅描述当前实现。
+新工作台发送一对随机 UUID。将任务 ID 放在 `Idempotency-Key`，访问令牌放在 `X-Luma-Job-Token`。相同任务被重复提交时，服务端只接受一次，返回 409 后用原令牌查询。旧客户端省略这两个头仍返回 data URL，也计入共享预算。
 
-| 后续路径 | 建议语义 |
+| 方法和路径 | 返回 |
 |---|---|
-| `POST /api/v1/generation-jobs` | 接收短期授权的输入和幂等键，返回 202 与任务 ID |
-| `GET /api/v1/generation-jobs/{id}` | 查询本人任务状态、精确错误和短期结果 URL |
-| `DELETE /api/v1/generation-jobs/{id}` | 支持取消尚未提交的任务，对已经开始的任务返回明确状态 |
-| `GET /api/v1/capabilities` | 返回各预设可用性、规格限制及合适的预算提示 |
+| `GET /api/v1/generation-jobs/{id}` | 带任务令牌查询 `running / succeeded / failed`，以及模型、目标尺寸或错误 |
+| `GET /api/v1/generation-jobs/{id}/result` | 带任务令牌读取 JPEG、PNG 或 WebP。成片可在登记后的一小时内恢复 |
 
-后续项目同步需要身份与逐项目授权。浏览器仍能独立使用本地图库、工作台、取景与导出。契约格式见 [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html)。
+任务结果不会永久保留。令牌不出现在 URL 中，原图和参考图不写入 D1/R2。R2 仅暂存已完成的成片。一小时后拒绝访问，由后续生成请求分批清理对象；低流量环境的物理删除可能延后。发布环境如需严格的物理清理时间，应配置对象过期策略或定时清理。
+
+目前 POST 在请求内等待 Provider。刷新后可查到已完成结果，连接过早终止则可能只看到运行租约过期。后台队列与重启后接续处理需要托管队列或执行器，列为后续部署能力。前后端仍可通过同域代理逐步拆分。
+
+独立部署将 D1 与 R2 分别绑定为 `DB` 和 `BUCKET`。先应用 `drizzle/` 中的迁移，再设置 Provider 密钥。可用 `LUMA_CLOUD_ENABLED=0` 停止新云端调用。即使不配云资源，浏览器取景、滤镜和项目仍可使用。契约格式见 [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html)。

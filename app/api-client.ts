@@ -1,6 +1,6 @@
 import {
-  apiPaths, type ApiError, type CopilotConfig, type GenerationInput,
-  type GenerationResult, type GenerationStatus, type VisionInput, type VisionResult,
+  apiPaths, type ApiError, type CopilotConfig,
+  type GenerationStatus, type VisionInput, type VisionResult,
 } from '../domain/api-contract';
 import { parseCloudNotes } from '../domain/cloud-notes';
 
@@ -21,20 +21,6 @@ export function getGenerationStatus(signal?: AbortSignal) {
 
 export function getCopilotConfig(signal?: AbortSignal) {
   return requestJson<CopilotConfig>(apiPaths.copilotConfig, { signal });
-}
-
-export async function generateImage(input: GenerationInput) {
-  const body = new FormData();
-  body.set('original', input.original, 'original.jpg');
-  body.set('reference', input.reference, 'reference.jpg');
-  body.set('recipe', input.recipe);
-  body.set('adjust', JSON.stringify(input.adjust));
-  body.set('preset', input.preset);
-  body.set('width', String(input.width));
-  body.set('height', String(input.height));
-  const result = await requestJson<GenerationResult>(apiPaths.generate, { method: 'POST', body });
-  if (typeof result.image !== 'string' || !result.image) throw new Error('生成服务没有返回可显示的成片。');
-  return result;
 }
 
 export async function requestVision(input: VisionInput, signal: AbortSignal) {

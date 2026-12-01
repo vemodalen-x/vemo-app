@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
   title: Luma Studio API
-  version: "1.0.0"
+  version: "1.1.0"
   description: >
     HTTP contract for the current Sites and standalone API entries.
     Browser clients use the same public origin. The POST operations check Origin.
@@ -91,9 +91,17 @@ paths:
     post:
       operationId: generateImage
       summary: Edit a photo with a LUT-rendered image as a colour reference
-      description: Synchronous. Each JPEG is limited to 5 MiB. The total body limit is 10551296 bytes.
+      description: >
+        Synchronous provider dispatch. A paired idempotency key and job token return
+        tracked metadata with a recoverable binary result. Each JPEG is limited to
+        5 MiB and 12 million pixels. The total body limit is 10551296 bytes.
       parameters:
         - $ref: "#/components/parameters/SameOrigin"
+        - name: Idempotency-Key
+          in: header
+          schema: {type: string, format: uuid}
+          description: Operation ID for recovery. Must be paired with a distinct job token.
+        - $ref: "#/components/parameters/OptionalJobToken"
       requestBody:
         required: true
         content:
@@ -141,24 +149,61 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [image, model, requestedSize]
-                properties:
-                  image:
-                    type: string
-                    pattern: '^data:image/(jpeg|png|webp);base64,'
-                  model: {type: string}
-                  requestedSize:
-                    type: string
-                    pattern: '^[0-9]+x[0-9]+$'
-                    description: Provider request size. The returned image dimensions can differ.
+                oneOf:
+                  - $ref: "#/components/schemas/GenerationJob"
+                  - type: object
+                    required: [image, model, requestedSize]
+                    properties:
+                      image:
+                        type: string
+                        pattern: '^data:image/(jpeg|png|webp);base64,'
+                      model: {type: string}
+                      requestedSize:
+                        type: string
+                        pattern: '^[0-9]+x[0-9]+$'
         "400": {$ref: "#/components/responses/BadRequest"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/JobConflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "429": {$ref: "#/components/responses/RateLimited"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "503": {$ref: "#/components/responses/Unavailable"}
         "504": {$ref: "#/components/responses/TimedOut"}
+
+  /api/v1/generation-jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/JobToken"
+    get:
+      operationId: readGenerationJob
+      summary: Read a submitted operation
+      responses:
+        "200":
+          description: Submitted job or terminal state
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GenerationJob"}
+        "404": {$ref: "#/components/responses/JobNotFound"}
+        "410": {$ref: "#/components/responses/JobExpired"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/v1/generation-jobs/{id}/result:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+      - $ref: "#/components/parameters/JobToken"
+    get:
+      operationId: downloadGenerationJob
+      summary: Read the complete result with its job token
+      responses:
+        "200":
+          description: Binary image
+          content:
+            image/jpeg: {}
+            image/png: {}
+            image/webp: {}
+        "404": {$ref: "#/components/responses/JobNotFound"}
+        "410": {$ref: "#/components/responses/JobExpired"}
+        "503": {$ref: "#/components/responses/Unavailable"}
 components:
   parameters:
     SameOrigin:
@@ -167,7 +212,31 @@ components:
       required: true
       schema: {type: string, format: uri}
       description: Supplied by the browser. Must match the configured public origin or the request origin.
+    JobID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    JobToken:
+      name: X-Luma-Job-Token
+      in: header
+      required: true
+      schema: {type: string, format: uuid}
+    OptionalJobToken:
+      name: X-Luma-Job-Token
+      in: header
+      schema: {type: string, format: uuid}
+      description: Required when an idempotency key is supplied.
   schemas:
+    GenerationJob:
+      type: object
+      required: [id, state, model, requestedSize, error]
+      properties:
+        id: {type: string, format: uuid}
+        state: {enum: [running, succeeded, failed]}
+        model: {type: [string, "null"]}
+        requestedSize: {type: [string, "null"]}
+        error: {type: [string, "null"]}
     Adjustment:
       type: object
       required: [strength, exposure, temp]
@@ -201,6 +270,8 @@ components:
       required: [error]
       properties:
         error: {type: string}
+        code: {type: string}
+        requestId: {type: string, format: uuid}
   responses:
     BadRequest:
       description: Invalid input, image, or consent
@@ -217,7 +288,11 @@ components:
       description: Multipart form required
       content: *errorBody
     RateLimited:
-      description: Cloud vision quota temporarily exceeded for the instance
+      description: Shared daily allowance or processing concurrency exceeded
+      headers:
+        Retry-After:
+          schema: {type: integer, minimum: 1}
+          description: Seconds to wait before trying again.
       content: *errorBody
     UpstreamError:
       description: Provider refusal, network error, or unrecognized provider result
@@ -227,4 +302,13 @@ components:
       content: *errorBody
     TimedOut:
       description: Provider request timed out
+      content: *errorBody
+    JobConflict:
+      description: Existing operation with the same idempotency key and token
+      content: *errorBody
+    JobNotFound:
+      description: Missing operation, invalid token, or unavailable result
+      content: *errorBody
+    JobExpired:
+      description: The one-hour recovery window has expired
       content: *errorBody

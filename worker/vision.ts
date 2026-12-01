@@ -1,11 +1,10 @@
+import { finishOperation, logOperation, reserveOperation, type CloudEnv } from './cloud-budget';
 import {apiPaths,type ApiError,type CopilotConfig,type VisionResult} from '../domain/api-contract';
 import {analysisSchema,cloudLimit,cloudModel,parseCloudNotes} from '../domain/cloud-notes';
 import {piksoRequest} from './pikso';
 
 const reply=(body:ApiError|CopilotConfig|VisionResult,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store'}});
 const maxBody=cloudLimit+4096;
-const windowMs=10*60_000;
-const usage=new Map<string,{since:number;count:number}>();
 
 async function smallJson(request:Request) {
   const reader=request.body?.getReader();
@@ -24,18 +23,7 @@ async function smallJson(request:Request) {
   }finally{reader.releaseLock();}
 }
 
-function takeSlot(ip:string) {
-  const now=Date.now();
-  if(usage.size>512)for(const [id,entry] of usage)if(now-entry.since>=windowMs)usage.delete(id);
-  if(usage.size>1024&&!usage.has(ip))return false;
-  const existing=usage.get(ip);
-  if(!existing||now-existing.since>=windowMs){usage.set(ip,{since:now,count:1});return true;}
-  if(existing.count>=5)return false;
-  existing.count++;
-  return true;
-}
-
-export async function vision(request:Request,key:string|undefined,enabled=true,origin=new URL(request.url).origin){
+export async function vision(request:Request,key:string|undefined,enabled=true,origin=new URL(request.url).origin,env?:CloudEnv){
   const url=new URL(request.url),ready=enabled&&Boolean(key);
   if(url.pathname===apiPaths.copilotConfig&&request.method==='GET')return reply({cloud:ready,model:ready?cloudModel:null});
   if(request.method!=='POST')return reply({error:'请从工作台提交分析。'},405);
@@ -47,7 +35,10 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
   if(!payload||payload.consent!==true||typeof payload.image!=='string'||payload.image.length>cloudLimit
     ||!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(payload.image))return reply({error:'请确认上传一张有效的 JPEG 分析图。'},400);
   const candidates=Array.isArray(payload.candidates)?payload.candidates.filter((id):id is string=>typeof id==='string'&&/^[a-z0-9:-]{1,30}$/.test(id)).slice(0,3):[];
-  if(!takeSlot(request.headers.get('CF-Connecting-IP')??'shared'))return reply({error:'云端分析次数暂达上限，可继续使用本地建议。'},429);
+  const op = env ? await reserveOperation(env, request, 'vision') : null;
+  if (op instanceof Response) return op;
+  const started = Date.now();
+  let succeeded = false;
   const abort=new AbortController();
   const timeout=setTimeout(()=>abort.abort(),14_000);
   const cancel=()=>abort.abort();
@@ -67,10 +58,17 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
     try{notes=parseCloudNotes(JSON.parse((text??'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')));}catch{ /* Invalid response is treated as unavailable. */ }
     if(!notes)return reply({error:'云端结果格式异常，已保留本地建议。'},502);
     notes.preferred=notes.preferred.filter(id=>candidates.includes(id));
+    succeeded = true;
     return reply({notes,model:cloudModel,schema:analysisSchema});
   }catch(error){
     const detail=error instanceof Error?error.message.replaceAll(key,'[redacted]').slice(0,180):'unknown';
     console.warn('Piksoart vision request ended',abort.signal.aborted?'aborted':detail);
     return reply({error:abort.signal.aborted?'云端复核超时，已保留本地建议。':'云端复核暂时不可用。'},abort.signal.aborted?504:502);}
-  finally{clearTimeout(timeout);request.signal.removeEventListener('abort',cancel);}
+  finally{
+    clearTimeout(timeout);request.signal.removeEventListener('abort',cancel);
+    if (env && op) {
+      await finishOperation(env, op, undefined, succeeded ? undefined : '复核未完成。').catch(() => {});
+      logOperation(op.requestId, 'vision', succeeded ? 'succeeded' : abort.signal.aborted ? 'timeout' : 'failed', started);
+    }
+  }
 }

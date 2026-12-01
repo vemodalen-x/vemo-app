@@ -29,7 +29,7 @@ The frontend calls a shared relative-path API client. The existing Sites Worker 
 
 This repository includes the Sites source manifest at `.openai/hosting.json`, the Worker entry at `worker/index.ts`, and the full source/assets needed for a hosted build. Connect the repository to the existing Sites project, set the server side `PIKSO_API_KEY` secret in its environment, build, save a version, and publish it. Keep the project ID in the manifest when updating the existing site. The user facing website is public; no visitor login is required during this test phase. Each AI generation uses the project owner's Pikso account and consumes its quota.
 
-The application expects `POST /api/generate` and `GET /api/status` to route to the Worker. Requests are capped at 5 MB per submitted JPEG and a single generated image; a same origin check rejects ordinary cross site browser submissions. Public billing should be monitored and a provider side spend cap or rate limit added before broad promotion.
+The application expects `POST /api/generate` and `GET /api/status` to route to the Worker. Requests are capped at 5 MB per submitted JPEG and a single generated image; a same origin check rejects ordinary cross site browser submissions. D1 reserves a shared daily, per-network, and concurrency quota. R2 holds short-lived tracked results. See the [release guide](docs/studio-release.md) for configuration and operating limits.
 
 ## Project map
 

@@ -24,6 +24,7 @@ export type InspirationMatch = {
   board: InspirationBoard;
   photos: InspirationPhoto[];
   relevance: number;
+  kind: 'same-scene' | 'light' | 'manual';
   reason: string;
 };
 
@@ -46,24 +47,30 @@ function matchesLight(source: LookProfile, reference: LookProfile) {
   return !conflictingLight(source.quantiles[1], source.support[0], reference.quantiles[1], reference.support[0]);
 }
 
-function describeMatch(source: LookProfile, anchor: LookProfile, intentional: boolean) {
-  if (intentional) return '按指定灵感组匹配，优先保留原图高光与暗部细节';
-  if (Math.abs(source.quantiles[1] - anchor.quantiles[1]) < .15) return '画面亮度接近，已试算可用滤镜';
-  return '整体亮度有差异，优先借鉴冷暖和局部层次';
+function describeMatch(source: LookProfile, anchor: LookProfile, kind: InspirationMatch['kind']) {
+  if (kind === 'manual') return '按指定灵感组匹配，优先保留原图高光与暗部细节';
+  const cues = [
+    Math.abs(source.quantiles[1] - anchor.quantiles[1]) < .15 && '亮度接近',
+    Math.abs((source.quantiles[2]-source.quantiles[0])-(anchor.quantiles[2]-anchor.quantiles[0])) < .17 && '明暗跨度接近',
+    Math.abs(source.warm - anchor.warm) < .045 && Math.abs(source.blue-anchor.blue) < .10 && '冷暖分布接近',
+  ].filter(Boolean).slice(0, 2);
+  return cues.length ? cues.join('、') + '，已按参考光色试算滤镜。' : '优先借鉴冷暖和亮暗层次，已试算滤镜。';
 }
 
-function candidates(source: LookProfile, boards: InspirationBoard[], pinned: string | null) {
+function candidates(source: LookProfile, boards: InspirationBoard[], pinned: string | null, sceneId?: string) {
   const available = boards.filter(board => board.photos.length && (!pinned || pinned === board.id)).flatMap(board => {
     const seen = new Set<string>();
+    const sameScene = !!sceneId && board.id === 'default-' + sceneId;
+    const kind: InspirationMatch['kind'] = pinned ? 'manual' : sameScene ? 'same-scene' : 'light';
     const examples = board.photos.flatMap(photo => {
       const key = photo.contentHash ?? photo.id;
       if (seen.has(key)) return [];
       seen.add(key);
       const anchor = board.scene ?? photo.profile;
       if (!pinned && !matchesLight(source, anchor)) return [];
-      return [{photo, anchor, distance: sceneDistance(source,anchor)}];
+      return [{photo, anchor, distance: sceneDistance(source,anchor),kind}];
     }).sort((a,b) => a.distance - b.distance);
-    return examples.length ? [{board,examples,distance:examples[0].distance}] : [];
+    return examples.length ? [{board,examples,distance:Math.max(0,examples[0].distance-(sameScene ? .11 : 0))}] : [];
   }).sort((a,b) => a.distance - b.distance);
 
   // Keep candidates from both catalogues in the same render pass. One weak
@@ -76,8 +83,8 @@ function candidates(source: LookProfile, boards: InspirationBoard[], pinned: str
         ? examples : examples.map(example => ({...example, proximity:referenceDistance(source,example.photo.profile,source)}))
             .sort((a,b) => a.proximity-b.proximity).slice(0,3);
       // Default variants share one scene but represent separate looks.
-      return pool.map(({photo,anchor,distance}) => ({
-        board,photos:[photo],relevance:1-distance,reason:describeMatch(source,anchor,!!pinned),
+      return pool.map(({photo,anchor,distance,kind}) => ({
+        board,photos:[photo],relevance:1-distance,kind,reason:describeMatch(source,anchor,kind),
         target:[{profile:photo.profile,weight:1,family:photo.family}],
       }));
     }
@@ -85,7 +92,7 @@ function candidates(source: LookProfile, boards: InspirationBoard[], pinned: str
       const cluster = [anchor, ...examples.filter(other => other !== anchor && other.distance < anchor.distance + .08
         && referenceDistance(other.photo.profile,anchor.photo.profile,source) < .078).slice(0,2)];
       return {
-        board,photos:cluster.map(item => item.photo),reason:describeMatch(source,anchor.anchor,!!pinned),
+        board,photos:cluster.map(item => item.photo),kind:anchor.kind,reason:describeMatch(source,anchor.anchor,anchor.kind),
         relevance:1-cluster.reduce((sum,item) => sum+item.distance,0)/cluster.length,
         target:cluster.map((item,index) => ({profile:item.photo.profile,weight:index === 0 ? 1 : .65})),
       };
@@ -119,7 +126,7 @@ function chooseCandidate(available: Candidate[], ranks: RankedLooks[], intention
     if (!intentional && ungraded > .064 && result.improvement < .006) return [];
     return [{candidate,result,
       score: .58*candidate.relevance - 2.35*result.distance - result.penalty + .43*result.improvement
-        + .008*(candidate.photos.length-1)}];
+        + .008*(candidate.photos.length-1) + (candidate.kind === 'same-scene' ? .16 : 0)}];
   });
   const ranked = valid.sort((a,b) => b.score-a.score);
   if (intentional) return ranked[0];
@@ -129,14 +136,14 @@ function chooseCandidate(available: Candidate[], ranks: RankedLooks[], intention
   return defaultMatch ?? personal;
 }
 
-export function rankFromInspiration(input: RecommendationPixels, boards: InspirationBoard[], pinned: string | null) {
+export function rankFromInspiration(input: RecommendationPixels, boards: InspirationBoard[], pinned: string | null, sceneId?: string) {
   const source = profilePixels(input);
-  const available = candidates(source,boards,pinned);
+  const available = candidates(source,boards,pinned,sceneId);
   const ranked = rankAgainstTargets(input,[...available.map(entry => entry.target), []]);
   const selected = chooseCandidate(available, ranked, !!pinned);
   if (selected) {
-    const {board,photos,relevance,reason}=selected.candidate;
-    return {...selected.result,match:{board,photos,relevance,reason},adaptive:false};
+    const {board,photos,relevance,kind,reason}=selected.candidate;
+    return {...selected.result,match:{board,photos,relevance,kind,reason},adaptive:false};
   }
   const fresh = rankAgainstTargets(input,[[]],[customizedLook(source)])[0].options[0];
   return {...ranked[ranked.length-1], match:null, adaptive:true, close:false,

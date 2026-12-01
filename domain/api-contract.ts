@@ -5,6 +5,7 @@ import type { GenerationPreset } from './generation-settings';
 export const apiPaths = {
   status: '/api/status',
   generate: '/api/generate',
+  generationJobs: '/api/v1/generation-jobs',
   copilotConfig: '/api/copilot/config',
   copilotVision: '/api/copilot/vision',
 } as const;
@@ -26,3 +27,12 @@ export type GenerationInput = {
 export type GenerationResult = { image: string; model: string; requestedSize: string };
 export type VisionInput = { image: string; candidates?: string[]; consent: true };
 export type VisionResult = { schema: typeof analysisSchema; model: string; notes: CloudNotes };
+
+export type GenerationJobKey = { id: string; token: string };
+export type GenerationJob = {
+  id: string;
+  state: 'running' | 'succeeded' | 'failed';
+  model: string | null;
+  requestedSize: string | null;
+  error: string | null;
+};

@@ -7,7 +7,7 @@ type SiteEnv = Cloudflare.Env & ApiEnv;
 
 const worker = {
   fetch(request: Request, env: SiteEnv, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    const response = routeApi(request, env);
+    const response = routeApi(request, env, ctx);
     if (response) return response;
     let binding = ctx.props?.CONNECTORS;
     // Local preview emulates the same request-scoped capability. This branch and
