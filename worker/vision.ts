@@ -1,7 +1,8 @@
-import {analysisSchema,cloudLimit,cloudModel,parseCloudNotes} from '../app/copilot/features';
+import {apiPaths,type ApiError,type CopilotConfig,type VisionResult} from '../domain/api-contract';
+import {analysisSchema,cloudLimit,cloudModel,parseCloudNotes} from '../domain/cloud-notes';
 import {piksoRequest} from './pikso';
 
-const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store'}});
+const reply=(body:ApiError|CopilotConfig|VisionResult,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store'}});
 const maxBody=cloudLimit+4096;
 const windowMs=10*60_000;
 const usage=new Map<string,{since:number;count:number}>();
@@ -34,11 +35,11 @@ function takeSlot(ip:string) {
   return true;
 }
 
-export async function vision(request:Request,key:string|undefined,enabled=true){
+export async function vision(request:Request,key:string|undefined,enabled=true,origin=new URL(request.url).origin){
   const url=new URL(request.url),ready=enabled&&Boolean(key);
-  if(url.pathname==='/api/copilot/config'&&request.method==='GET')return reply({cloud:ready,model:ready?cloudModel:null});
+  if(url.pathname===apiPaths.copilotConfig&&request.method==='GET')return reply({cloud:ready,model:ready?cloudModel:null});
   if(request.method!=='POST')return reply({error:'请从工作台提交分析。'},405);
-  if(request.headers.get('Origin')!==url.origin)return reply({error:'请从工作台提交分析。'},403);
+  if(request.headers.get('Origin')!==origin)return reply({error:'请从工作台提交分析。'},403);
   if(!ready||!key)return reply({error:'云端复核暂未开启，可继续使用本地建议。'},503);
   if(Number(request.headers.get('content-length')??0)>maxBody)return reply({error:'分析图片过大。'},413);
   let payload:Awaited<ReturnType<typeof smallJson>>;

@@ -1,10 +1,11 @@
-import { adaptiveRecipe, recipes, editingPrompt, type Adjust } from '../app/film';
-import { generationPresets, generationSize, isGenerationPreset, maxGenerationInputBytes } from '../app/generation-settings';
+import { apiPaths, type ApiError, type GenerationResult, type GenerationStatus } from '../domain/api-contract';
+import { adaptiveRecipe, recipes, editingPrompt, type Adjust } from '../domain/film';
+import { generationPresets, generationSize, isGenerationPreset, maxGenerationInputBytes } from '../domain/generation-settings';
 
 import { piksoRequest } from './pikso';
 const MAX_BODY_BYTES = 2 * maxGenerationInputBytes + 64 * 1024;
 const PIKSO_TIMEOUT_MS = 180_000;
-const reply = (body: unknown, status = 200) =>
+const reply = (body: ApiError | GenerationStatus | GenerationResult, status = 200) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 
 function isPhoto(value: FormDataEntryValue | null): value is File {
@@ -38,12 +39,12 @@ function providerError(status: number, preset: 'high' | 'standard') {
   return 'Pikso 暂时无法完成生成，请稍后重试。';
 }
 
-export async function images(request: Request, key: string | undefined) {
+export async function images(request: Request, key: string | undefined, origin = new URL(request.url).origin) {
   const url = new URL(request.url);
 
-  if (url.pathname === '/api/status') return reply({ ready: Boolean(key), requiresSignIn: false });
+  if (url.pathname === apiPaths.status) return reply({ ready: Boolean(key), requiresSignIn: false });
   if (request.method !== 'POST') return reply({ error: '请从工作台提交生成请求。' }, 405);
-  if (request.headers.get('Origin') !== url.origin) return reply({ error: '请从工作台提交生成请求。' }, 403);
+  if (request.headers.get('Origin') !== origin) return reply({ error: '请从工作台提交生成请求。' }, 403);
   if (!key) return reply({ error: '站内生成服务尚未连接。' }, 503);
 
   const contentType = request.headers.get('content-type');

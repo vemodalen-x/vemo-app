@@ -1,0 +1,82 @@
+# Luma Studio HTTP 接口
+
+[OpenAPI 3.1 规范文件](openapi.yaml)记录了当前运行的四个接口。本分支为它们提供相同路由、独立 Worker 入口和统一客户端。接口保持向后兼容，尚无版本化任务、账户、云灵感同步或服务端本地推荐接口。
+
+## 接口一览
+
+| 方法和路径 | 输入 | 成功响应 | 作用 |
+|---|---|---|---|
+| `GET /api/status` | 无 | `{ "ready": false, "requiresSignIn": false }` | 判断 AI 成片是否配置。不会向 Provider 探测 |
+| `GET /api/copilot/config` | 无 | `{ "cloud": false, "model": null }` | 判断构图云端复核是否开启 |
+| `POST /api/copilot/vision` | JSON，交给 Provider 的 JPEG data URL、候选 ID 数组和 `consent: true` | `{ "notes": {...}, "model": "...", "schema": 1 }` | 可选的高层场景、主体、光线和构图复核 |
+| `POST /api/generate` | multipart，`original`、`reference`、`recipe`、`adjust` 和可选尺寸、预设 | `{ "image": "data:image/…", "model": "...", "requestedSize": "1536x1024" }` | 生成一张 AI 风格成片 |
+
+成功和错误 JSON 都带 `Cache-Control: private, no-store`。写接口要求浏览器 `Origin` 与站点同源。站点反向代理到独立 API 时，用 `LUMA_PUBLIC_ORIGIN` 配置网关公开 origin，如 `https://example.test`，无尾斜杠。代理保留原始 Origin、Content-Type、请求体。浏览器继续走相对路径，不暴露 Provider 密钥。现有 POST 接口不支持浏览器跨域调用，源站回退和反代都走同一路径。
+
+### 成片请求
+
+| 字段 | 规则 |
+|---|---|
+| `original` | 必填，JPEG 文件，最多 5 MiB |
+| `reference` | 必填，JPEG 文件，最多 5 MiB。前端提交本地套用 LUT 的对照图 |
+| `recipe` | 必填，服务端可识别的滤镜 ID。内置配方和当前自适应配方 ID 有效 |
+| `adjust` | 必填，JSON 文本字段。例如 `{"strength":60,"exposure":0,"temp":0}` |
+| `preset` | 可选，`standard` 或 `high`。API 默认 standard，当前工作台默认 high 并显式传入 |
+| `width`、`height` | 可选，正整数像素值。用于服务端规划目标比例。缺失或无效时使用 1536x1024 |
+
+- `strength` 取值 0–100，`exposure` 为 −1 至 1 EV，`temp` 为 −100 至 100。
+- multipart 总量上限为 10 MiB + 64 KiB。高规格请求的长边上限为 3840，像素预算约 829 万。实际尺寸由 Provider 返回，可能与 `requestedSize` 不同。显示时用浏览器解码的实际尺寸。
+- Provider 请求使用服务端预设生成模型与提示词。一张成片以 JPEG、PNG 或 WebP data URL 返回，格式取决于实际响应。当前为同步调用，Provider 调用超时上限 180 秒，平台或网络可提前中断。
+- 本地文件验证和云端编辑使用同一套配方 ID。自适应配方的动态效果主要由参考 JPEG 表达，后端据通用自适应配方构建提示词。
+
+### 构图复核请求
+
+```json
+{
+  "image": "data:image/jpeg;base64,<JPEG 数据>",
+  "candidates": ["frame-16:9", "gentle-1", "context"],
+  "consent": true
+}
+```
+
+`image` 最多 300,000 个字符，服务端读取上限为 304,096 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。现有计数每个实例按访问 IP 十分钟最多五次，适合作为基础防护，部署多个实例仍需共享额度。
+
+### 失败与回退
+
+| HTTP | 现有错误体 | 客户端动作 |
+|---|---|---|
+| 400 | `{"error":"…"}`，参数、无效图像或确认状态 | 保留编辑，提示修正输入 |
+| 403 | 同源检查未通过 | 检查公开 origin 与路由配置 |
+| 405 | 对提交接口使用不支持的请求方法 | 修正客户端 |
+| 413、415 | 大小或 multipart 类型不符合 | 保留原图，按限制准备提交图像 |
+| 429 | 当前用于云端复核实例的节流 | 保留本地建议，避免重复发起 |
+| 502、504 | Provider 拒绝、异常、网络失败或超时 | 保留 LUT、裁剪和预览，用户可主动重试 |
+| 503 | 对应云能力未配置或未开启 | 隐藏或禁用对应云操作，本地功能仍可用 |
+| 404 | 独立 API 入口收到其他路径 | 使用已记录的接口路径 |
+
+当前部分 Provider 状态统一映射为 502，文本区分授权、额度或规格问题。客户端暂依赖 HTTP 状态和用户提示，没有稳定的机器错误码。平台代理也可能返回契约外的传输错误。正式客户端建议在后续兼容接口增加 `code`、`requestId`、`retryable` 和 `Retry-After`。
+
+## 本地独立验证
+
+```bash
+npm ci
+npx wrangler dev --config wrangler.api.jsonc --port 8788
+curl -fsS http://localhost:8788/api/status
+curl -fsS http://localhost:8788/api/copilot/config
+npx wrangler deploy --config wrangler.api.jsonc --dry-run --outdir /tmp/luma-api-build
+```
+
+未注入密钥时，两个 GET 返回云能力关闭。独立 Worker 默认不公开 workers.dev 与预览 URL。部署时通过平台控制台注入 `PIKSO_API_KEY`，如需禁用云端构图复核可设 `LUMA_COPILOT_CLOUD=0`。独立 Worker 需要分配处于现有公开域名网关之后的受控路由。高规格真实生成只在有授权和预算的测试环境中验收。
+
+## 后续接口提案
+
+下表是演进设计。OpenAPI 文件仅描述当前实现。
+
+| 后续路径 | 建议语义 |
+|---|---|
+| `POST /api/v1/generation-jobs` | 接收短期授权的输入和幂等键，返回 202 与任务 ID |
+| `GET /api/v1/generation-jobs/{id}` | 查询本人任务状态、精确错误和短期结果 URL |
+| `DELETE /api/v1/generation-jobs/{id}` | 支持取消尚未提交的任务，对已经开始的任务返回明确状态 |
+| `GET /api/v1/capabilities` | 返回各预设可用性、规格限制及合适的预算提示 |
+
+后续项目同步需要身份与逐项目授权。浏览器仍能独立使用本地图库、工作台、取景与导出。契约格式见 [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html)。

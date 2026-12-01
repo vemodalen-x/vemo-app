@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useMemo,useState} from 'react';
+import {getCopilotConfig} from '../api-client';
 import type {InspirationBoard} from '../luts/inspiration';
 import {defaultFlags,readFlags,saveFlags,type CopilotFlags} from './flags';
 import type {CloudNotes} from './features';
@@ -49,8 +50,8 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
   useEffect(()=>{
     if(!engaged||camera||!flags.cloud||cloudReady!==null)return;
     const abort=new AbortController();
-    void fetch('/api/copilot/config',{signal:abort.signal}).then(async response=>{
-      const data=await response.json() as {cloud?:boolean};if(!abort.signal.aborted)setCloudReady(response.ok&&data.cloud===true);
+    void getCopilotConfig(abort.signal).then(data=>{
+      if(!abort.signal.aborted)setCloudReady(data.cloud===true);
     }).catch(()=>{if(!abort.signal.aborted)setCloudReady(false);});
     return()=>abort.abort();
   },[engaged,camera,flags.cloud,cloudReady]);

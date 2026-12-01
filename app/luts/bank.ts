@@ -1,4 +1,4 @@
-import catalog from './catalog.json';
+import catalog from '../../domain/catalog.json';
 
 const gridSize = 17;
 const channels = 3;

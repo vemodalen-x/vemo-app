@@ -16,6 +16,15 @@ npm run dev
 
 The site runs at the URL printed by Vite. To exercise AI generation in a local production Worker preview, set the `PIKSO_API_KEY` runtime secret and run `npm run build && npm start`. The key must be server side. It is never included in this repository, the browser bundle, an archive, or sample files.
 
+## Product and engineering documentation
+
+- [Product maturity review](docs/product-review.md)
+- [Software architecture and recommendation flow](docs/studio-architecture.md)
+- [HTTP API guide](docs/api.md) and [OpenAPI 3.1 contract](docs/openapi.yaml)
+- [Copilot implementation and benchmarks](docs/photography-copilot.md)
+
+The frontend calls a shared relative-path API client. The existing Sites Worker and the independently buildable API Worker share the same routes. To run the latter, use `npx wrangler dev --config wrangler.api.jsonc --port 8788`. See the API guide for proxy and runtime configuration.
+
 ## Deploying with Sites
 
 This repository includes the Sites source manifest at `.openai/hosting.json`, the Worker entry at `worker/index.ts`, and the full source/assets needed for a hosted build. Connect the repository to the existing Sites project, set the server side `PIKSO_API_KEY` secret in its environment, build, save a version, and publish it. Keep the project ID in the manifest when updating the existing site. The user facing website is public; no visitor login is required during this test phase. Each AI generation uses the project owner's Pikso account and consumes its quota.

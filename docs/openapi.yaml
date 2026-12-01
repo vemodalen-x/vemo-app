@@ -1,0 +1,230 @@
+openapi: 3.1.1
+info:
+  title: Luma Studio API
+  version: "1.0.0"
+  description: >
+    HTTP contract for the current Sites and standalone API entries.
+    Browser clients use the same public origin. The POST operations check Origin.
+    Readiness reports configuration, not provider health. All responses are private
+    and non-cacheable. There is currently no visitor sign-in requirement.
+servers:
+  - url: /
+paths:
+  /api/status:
+    get:
+      operationId: getGenerationStatus
+      summary: Read AI image editing availability
+      responses:
+        "200":
+          description: Image editing configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready, requiresSignIn]
+                properties:
+                  ready: {type: boolean}
+                  requiresSignIn: {const: false}
+  /api/copilot/config:
+    get:
+      operationId: getCopilotConfig
+      summary: Read cloud composition availability
+      responses:
+        "200":
+          description: Cloud composition configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cloud, model]
+                properties:
+                  cloud: {type: boolean}
+                  model: {type: [string, "null"]}
+  /api/copilot/vision:
+    post:
+      operationId: requestVision
+      summary: Request an explicitly authorized review of known crop options
+      description: Maximum JSON payload is 304096 bytes. Provider timeout is 14 seconds.
+      parameters:
+        - $ref: "#/components/parameters/SameOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [image, consent]
+              properties:
+                image:
+                  type: string
+                  maxLength: 300000
+                  pattern: '^data:image/jpeg;base64,/9j/[A-Za-z0-9+/=]+$'
+                candidates:
+                  type: array
+                  description: The server ignores invalid IDs and uses the first three valid entries.
+                  maxItems: 3
+                  items:
+                    type: string
+                    pattern: '^[a-z0-9:-]{1,30}$'
+                consent:
+                  const: true
+      responses:
+        "200":
+          description: Validated photographic notes and optional crop priority
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notes, model, schema]
+                properties:
+                  notes: {$ref: "#/components/schemas/CloudNotes"}
+                  model: {type: string}
+                  schema: {const: 1}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "504": {$ref: "#/components/responses/TimedOut"}
+  /api/generate:
+    post:
+      operationId: generateImage
+      summary: Edit a photo with a LUT-rendered image as a colour reference
+      description: Synchronous. Each JPEG is limited to 5 MiB. The total body limit is 10551296 bytes.
+      parameters:
+        - $ref: "#/components/parameters/SameOrigin"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [original, reference, recipe, adjust]
+              properties:
+                original:
+                  type: string
+                  format: binary
+                  contentMediaType: image/jpeg
+                reference:
+                  type: string
+                  format: binary
+                  contentMediaType: image/jpeg
+                recipe:
+                  type: string
+                  description: Existing recipe ID in the Studio catalog
+                  example: noon-in-color
+                adjust:
+                  type: string
+                  contentMediaType: application/json
+                  contentSchema: {$ref: "#/components/schemas/Adjustment"}
+                  example: '{"strength":60,"exposure":0,"temp":0}'
+                preset:
+                  type: string
+                  enum: [standard, high]
+                  default: standard
+                width:
+                  type: integer
+                  minimum: 1
+                  description: Original width in pixels
+                height:
+                  type: integer
+                  minimum: 1
+                  description: Original height in pixels
+            encoding:
+              original: {contentType: image/jpeg}
+              reference: {contentType: image/jpeg}
+              adjust: {contentType: text/plain}
+      responses:
+        "200":
+          description: One edited image
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [image, model, requestedSize]
+                properties:
+                  image:
+                    type: string
+                    pattern: '^data:image/(jpeg|png|webp);base64,'
+                  model: {type: string}
+                  requestedSize:
+                    type: string
+                    pattern: '^[0-9]+x[0-9]+$'
+                    description: Provider request size. The returned image dimensions can differ.
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "504": {$ref: "#/components/responses/TimedOut"}
+components:
+  parameters:
+    SameOrigin:
+      name: Origin
+      in: header
+      required: true
+      schema: {type: string, format: uri}
+      description: Supplied by the browser. Must match the configured public origin or the request origin.
+  schemas:
+    Adjustment:
+      type: object
+      required: [strength, exposure, temp]
+      properties:
+        strength: {type: number, minimum: 0, maximum: 100}
+        exposure: {type: number, minimum: -1, maximum: 1}
+        temp: {type: number, minimum: -100, maximum: 100}
+    CloudNotes:
+      type: object
+      required: [scene, subject, lighting, style, composition, tags, preferred]
+      properties:
+        scene: {$ref: "#/components/schemas/ShortNote"}
+        subject: {$ref: "#/components/schemas/ShortNote"}
+        lighting: {$ref: "#/components/schemas/ShortNote"}
+        style: {$ref: "#/components/schemas/ShortNote"}
+        composition: {$ref: "#/components/schemas/ShortNote"}
+        tags:
+          type: array
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 36}
+        preferred:
+          type: array
+          maxItems: 3
+          items: {type: string, minLength: 1, maxLength: 30}
+    ShortNote:
+      type: string
+      minLength: 1
+      maxLength: 155
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+  responses:
+    BadRequest:
+      description: Invalid input, image, or consent
+      content: &errorBody
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Forbidden:
+      description: Origin mismatch
+      content: *errorBody
+    TooLarge:
+      description: Request exceeds the byte limit
+      content: *errorBody
+    UnsupportedMedia:
+      description: Multipart form required
+      content: *errorBody
+    RateLimited:
+      description: Cloud vision quota temporarily exceeded for the instance
+      content: *errorBody
+    UpstreamError:
+      description: Provider refusal, network error, or unrecognized provider result
+      content: *errorBody
+    Unavailable:
+      description: Capability disabled or provider secret missing
+      content: *errorBody
+    TimedOut:
+      description: Provider request timed out
+      content: *errorBody

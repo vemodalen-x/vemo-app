@@ -23,6 +23,7 @@ import {RecommendationNotes} from './luts/recommendation-notes';
 import {sampleToneIndex,ToneLibrary,type ToneSelection} from './tone-library';
 import {isToneId} from './luts/tones';
 import {useCopilot} from './copilot/use-copilot';
+import {generateImage,getGenerationStatus} from './api-client';
 import {CopilotBoundary} from './copilot/Boundary';
 import type {Plan} from './copilot/recommend';
 import './copilot/copilot.css';
@@ -172,14 +173,11 @@ export default function Studio(){
  },[studioOpened]);
  useEffect(()=>{
    if(dialog!=='generation'||ready!==null)return;
-   let active=true;
-   fetch('/api/status').then(async response=>{
-     if(!response.ok)return false;
-     const status=await response.json() as {ready?:boolean};
-     return status.ready===true;
-   })
-     .then(value=>{if(active)setReady(value)}).catch(()=>{if(active)setReady(false)});
-   return ()=>{active=false};
+   const controller=new AbortController();
+   getGenerationStatus(controller.signal)
+     .then(value=>{if(!controller.signal.aborted)setReady(value.ready===true);})
+     .catch(()=>{if(!controller.signal.aborted)setReady(false);});
+   return ()=>controller.abort();
  },[dialog,ready]);
  useEffect(()=>{
    if(!photo || !studioOpened || bankReady===null || personal===null)return;
@@ -341,13 +339,8 @@ export default function Studio(){
       generationJpeg(src),renderGradedJpeg(src,recipe,adj,.93,maxGenerationInputBytes),
     ]);
     if(rev!==gradeVersion.current)return;
-    const body=new FormData();
-    body.append('original',originalJpeg,'original.jpg');body.append('reference',referenceJpeg,'reference.jpg');
-    body.append('recipe',recipe.id);body.append('adjust',JSON.stringify(adj));body.append('preset',generationPreset);
-    body.append('width',String(photo.width));body.append('height',String(photo.height));
-    const resp=await fetch('/api/generate',{method:'POST',body});
-    const obj=await resp.json().catch(()=>null) as {image?:string;requestedSize?:string;error?:string}|null;
-    if(!resp.ok||!obj?.image)throw Error(obj?.error||'生成连接中断，请检查网络后重试。');
+    const obj=await generateImage({original:originalJpeg,reference:referenceJpeg,recipe:recipe.id,
+      adjust:adj,preset:generationPreset,width:photo.width,height:photo.height});
     const image=await readImage(obj.image);
     if(rev===gradeVersion.current){
       setOutput({url:obj.image,width:image.naturalWidth,height:image.naturalHeight,requestedSize:obj.requestedSize,modelLabel:settings.modelLabel});

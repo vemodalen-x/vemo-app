@@ -246,7 +246,7 @@ def main():
     assert len(catalog)==len(tables)==37
     with (ROOT/'public'/'luma-luts'/'bank.bin').open('wb') as f:
         for table in tables:f.write(table.tobytes())
-    (ROOT/'app'/'luts'/'catalog.json').write_text(json.dumps(catalog,ensure_ascii=False,indent=2)+'\n')
+    (ROOT/'domain'/'catalog.json').write_text(json.dumps(catalog,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps(dict(presets=len(catalog)-1,controls=1,aliases=2,holdout=measured),ensure_ascii=False))
     print('Source exports mapped:',len(review))
 

@@ -1,0 +1,28 @@
+import type { analysisSchema, CloudNotes } from './cloud-notes';
+import type { Adjust } from './film';
+import type { GenerationPreset } from './generation-settings';
+
+export const apiPaths = {
+  status: '/api/status',
+  generate: '/api/generate',
+  copilotConfig: '/api/copilot/config',
+  copilotVision: '/api/copilot/vision',
+} as const;
+
+export type ApiError = { error: string };
+export type GenerationStatus = { ready: boolean; requiresSignIn: false };
+export type CopilotConfig = { cloud: boolean; model: string | null };
+
+export type GenerationInput = {
+  original: Blob;
+  reference: Blob;
+  recipe: string;
+  adjust: Adjust;
+  preset: GenerationPreset;
+  width: number;
+  height: number;
+};
+
+export type GenerationResult = { image: string; model: string; requestedSize: string };
+export type VisionInput = { image: string; candidates?: string[]; consent: true };
+export type VisionResult = { schema: typeof analysisSchema; model: string; notes: CloudNotes };
