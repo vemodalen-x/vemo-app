@@ -32,6 +32,7 @@ import {gradeOf,listProjects,readProjectImage,recipeOf,type Project,type Project
 import {useStudioProject} from './use-studio-project';
 import {CopilotBoundary} from './copilot/Boundary';
 import type {Plan} from './copilot/recommend';
+import {isDefaultReference} from './copilot/framing';
 import './copilot/copilot.css';
 import {defaultGenerationPreset,generationPresets,generationSize,maxGenerationInputBytes,type GenerationPreset} from './generation-settings';
 type DemoSelection={look:Recipe;sample:LookExample};
@@ -608,8 +609,8 @@ export default function Studio(){
       onUseExample={strength=>useExample(studyLook,studySample,strength)}/>}
   {dialog==='inspiration'&&<Modal name="灵感库" close={()=>setDialog(null)} wide>
     <InspirationLibrary personal={personal??[]} defaults={defaultInspiration}
-      intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.libraryReferences} themes={copilot.themes} working={copilot.working}
-        preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onNotes={copilot.applyNotes}
+      intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.references} themes={copilot.availableThemes} working={copilot.working}
+        preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onShoot={copilot.flags.capture?value=>{copilot.chooseCapture(value);setDialog('camera');}:undefined} onNotes={copilot.applyNotes}
         onFeedback={copilot.refreshFeedback} onThemeChange={copilot.refreshThemes} cloudAllowed={copilot.cloudAllowed}/></Suspense></CopilotBoundary>:undefined}
       onSave={board=>{setPersonal(previous=>[...(previous??[]).filter(item=>item.id!==board.id),board]);automatic();}}
       onDelete={id=>{setPersonal(previous=>(previous??[]).filter(item=>item.id!==id));if(pinned===id)setPinned(null);}}
@@ -617,7 +618,7 @@ export default function Studio(){
   </Modal>}
   {dialog==='composition'&&photo&&copilot.flags.composition&&<Modal name="AI 自动构图" close={()=>setDialog(null)} wide>
     <CopilotBoundary><Suspense fallback={<p role="status">正在打开构图工具…</p>}><CompositionPanel source={photo.small} preview={baseUrl} original={photo.original}
-      name={photo.file} references={copilot.references} lockedReference={copilot.capture.reference} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed}
+      name={photo.file} references={copilot.references} lockedReference={copilot.capture.reference} lockedAnchor={copilot.capture.anchor} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed}
       onDownload={file=>{saveBlob(file,file.name);say('裁剪照片已导出');copilot.refreshFeedback();}}
       onUse={(file,plan)=>{setDialog(null);const suggested=recipes.find(item=>item.id===plan.lookId&&(bankReady||item.lutIndex===undefined));
         void load(file,false,undefined,{recipe:suggested??recipe,adjustment:defaults},plan);copilot.refreshFeedback();}}/></Suspense></CopilotBoundary>
@@ -625,14 +626,23 @@ export default function Studio(){
   {dialog==='capture-reference'&&shotPlan?.reference&&<Modal name="拍摄照片与灵感对照" close={()=>setDialog(null)} wide>
     <section className="copilot-body"><div className="copilot-capture-pair"><figure><img src={baseUrl} alt="拍摄照片"/><figcaption>当前照片</figcaption></figure>
       <figure><img src={shotPlan.reference.preview??shotPlan.reference.thumbnail} alt="灵感作品"/><figcaption>{shotPlan.reference.name}</figcaption></figure></div>
-      <p>{shotPlan.advice} · {shotPlan.filterReason}</p>
+      <p>{shotPlan.referenceReason??'拍摄参考'} · {shotPlan.reference.boardName}</p>
+      <div className="inspiration-controls">
+        {[shotPlan.reference,...shotPlan.alternatives??[]].filter(entry=>copilot.references.some(item=>item.id===entry.id)).map((entry,index)=><button key={entry.id} type="button" onClick={()=>{
+          copilot.chooseCapture({...copilot.capture,theme:'board:'+entry.boardId,reference:entry.id,
+            anchor:copilot.capture.reference===entry.id?copilot.capture.anchor:undefined});
+          setDialog('camera');
+        }}>{index===0?'用这张参考再拍':'试试 '+entry.boardName}</button>)}
+      </div>
       <button className="primary" type="button" disabled={shotAccepted} onClick={()=>{
         const plan=shotPlan;setShotAccepted(true);void import('./copilot/index').then(async store=>{
-          await store.recordFeedback('crop',plan.kind,plan.reference?.features.style);
-          if(plan.reference)await store.recordFeedback('reference',plan.reference.id,plan.reference.features.style);
+          if(plan.reference&&!isDefaultReference(plan.reference)){
+            await store.recordFeedback('crop',plan.kind);
+            await store.recordFeedback('reference',plan.reference.id);
+          }
           copilot.refreshFeedback();
         }).catch(()=>{});
-      }}>{shotAccepted?'已记下这次采纳':'采纳这组构图与灵感'}</button></section>
+      }}>{shotAccepted?'已记下这次采纳':'采纳这组构图'}</button></section>
   </Modal>}
   {dialog==='copilot-settings'&&<Modal name="Copilot 设置" close={()=>setDialog(null)}><div className="copilot-settings">
     {([['composition','静态自动构图'],['library','审美主题与偏好学习'],['capture','实时取景辅助'],['cloud','Piksoart 云端复核']] as const).map(([id,label])=>

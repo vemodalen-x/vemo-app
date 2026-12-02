@@ -39,6 +39,7 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
   const screen=useRef<HTMLDivElement>(null);
   const guide=useRef<Plan|undefined>(undefined);
   const updateGuide=useCallback((plan:Plan|undefined)=>{guide.current=plan;},[]);
+  const [practicing,setPracticing]=useState(false);
   const [guiding,setGuiding]=useState(()=>Boolean(copilot?.selection.reference));
   const preview = useRef<HTMLCanvasElement>(null);
   const fallback = useRef<HTMLCanvasElement>(null);
@@ -85,6 +86,7 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
       setError('当前浏览器无法打开实时相机，可以用系统相机或相册继续。');
       return;
     }
+    setPracticing(false);
     releaseCamera();
     const token = request.current;
     setStatus('starting');
@@ -163,6 +165,7 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
     const camera = video.current;
     if (!camera?.videoWidth || camera.readyState < 2 || !stream.current || capturePending.current) return;
     capturePending.current = true;
+    const capturedGuide=guiding?guide.current:undefined;
     const token = request.current;
     setCapturing(true);
     setError('');
@@ -179,7 +182,7 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
       });
       if (request.current !== token) return;
       const captured = new File([jpeg], 'Luma-相机-' + Date.now() + '.jpg', {type: 'image/jpeg'});
-      onCapture(captured, original ? {...look, adjustment: {...defaults, strength: 0}} : look, guiding?guide.current:undefined);
+      onCapture(captured, original ? {...look, adjustment: {...defaults, strength: 0}} : look, capturedGuide);
     } catch {
       if (token === request.current) setError('这张照片未能保存，请再拍一次。');
     } finally {
@@ -191,8 +194,10 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
   }
 
   const looks = choices.some(item => item.id === initial.recipe.id) ? choices : [initial.recipe, ...choices];
+  const sample=copilot?.entries.find(entry=>entry.boardId==='default-s2');
+  const practice=practicing?sample:undefined;
   return <div className="camera-preview">
-    <div ref={screen} className="camera-screen" style={{'--camera-ratio': ratio} as React.CSSProperties}>
+    <div ref={screen} className="camera-screen" style={{'--camera-ratio': practice?.features.aspect??ratio} as React.CSSProperties}>
       <video ref={video} className={(status==='live'&&original?'camera-original':'camera-input-video')+(mirrored?' camera-mirrored':'')} autoPlay playsInline muted
         aria-hidden={status!=='live'||!original} aria-label="相机原画面" onResize={event=>{
           const {videoWidth,videoHeight}=event.currentTarget;
@@ -202,7 +207,8 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
         <canvas ref={preview} className="preview-canvas" role="img" aria-label="相机实时滤镜预览" hidden/>
         <canvas ref={fallback} className="preview-canvas" role="img" aria-label="相机实时滤镜预览" hidden/>
       </div>
-      {status!=='live'&&<div className="camera-start">
+      {practice&&<img className="camera-practice-image" src={practice.thumbnail} alt="构图练习样片"/>}
+      {status!=='live'&&!practice&&<div className="camera-start">
         <Camera size={32}/>
         <p>{status==='starting'?'等待相机连接…':'打开相机，实时查看滤镜效果'}</p>
         <button type="button" className="primary" disabled={status==='starting'} onClick={() => void start(facing)}>开启实时相机</button>
@@ -225,14 +231,17 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
         <button type="button" className="camera-shutter" aria-label="拍照" disabled={capturing} onClick={() => void takePhoto()}><Camera size={25}/></button>
         <button type="button" className="secondary" disabled={capturing} onClick={() => void start(facing==='user'?'environment':'user', true)}><RefreshCw size={15}/>翻转</button>
       </div>
-      {copilot&&<><button className="text-btn camera-fallback" type="button" aria-expanded={guiding} onClick={()=>setGuiding(!guiding)}>{guiding?'收起构图辅助':'打开构图辅助'}</button>
-        {guiding&&<CopilotBoundary><Suspense fallback={null}><CameraGuide video={video} screen={screen} active={status==='live'} paused={capturing} mirrored={mirrored}
-          entries={copilot.entries} themes={copilot.themes} preference={copilot.preference} selection={copilot.selection}
-          onSelection={copilot.onSelection} onGuide={updateGuide} onLook={id=>{
-            const chosen=looks.find(item=>item.id===id);
-            if(chosen){setLook({recipe:chosen,adjustment:defaults});setOriginal(false);}
-          }}/></Suspense></CopilotBoundary>}</>}
       <p className="camera-caption">拍下的是原图，可在工作台继续调整。相机预览在本机处理。</p>
+    </>}
+    {status==='idle'&&sample&&<button className="text-btn camera-fallback" type="button" onClick={()=>{setPracticing(!practicing);if(!practicing)setGuiding(true);}}>{practicing?'退出样片练习':'用样片练习构图'}</button>}
+    {copilot&&(status==='live'||practice)&&<>
+      {status==='live'&&<button className="text-btn camera-fallback" type="button" aria-expanded={guiding} onClick={()=>setGuiding(!guiding)}>{guiding?'收起构图辅助':'打开构图辅助'}</button>}
+      {(guiding||practice)&&<CopilotBoundary><Suspense fallback={null}><CameraGuide video={video} screen={screen} active={status==='live'||!!practice} paused={capturing} mirrored={mirrored} practice={practice}
+        entries={copilot.entries} themes={copilot.themes} preference={copilot.preference} selection={copilot.selection}
+        onSelection={copilot.onSelection} onGuide={updateGuide} onLook={id=>{
+          const chosen=looks.find(item=>item.id===id);
+          if(chosen){setLook({recipe:chosen,adjustment:defaults});setOriginal(false);}
+        }}/></Suspense></CopilotBoundary>}
     </>}
     <button type="button" className="text-btn camera-fallback" onClick={() => fileInput.current?.click()}><ImagePlus size={16}/>系统相机或相册</button>
     <input ref={fileInput} type="file" hidden accept={photoFileTypes} capture="environment" onChange={event=>{

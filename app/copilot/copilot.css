@@ -34,3 +34,19 @@
 .copilot-capture-pair img {width:100%;height:clamp(130px,36vw,340px);object-fit:contain;background:#0e121a;border-radius:7px;}
 .copilot-capture-pair figure {margin:0;}.copilot-capture-pair figcaption {margin-top:4px;color:#bbc8df;font-size:.85rem;}
 @media(max-width:480px){.camera-guides {width:min(100%,calc(43dvh * var(--camera-ratio)));}}
+
+.framing-instruction {display:grid;gap:5px;padding:10px 12px;border:1px solid #43536c;border-radius:12px;background:#191f29;}
+.framing-instruction span {font-size:.78rem;font-weight:650;color:#acbfff;}
+.framing-instruction .is-aligned {color:#a6ebcd;}
+.framing-instruction p {margin:0;}
+.framing-target-dot {position:absolute;transform:translate(-50%,-50%);width:20px;height:20px;border-radius:50%;border:2px solid #e8edff;background:#4b61ac91;box-shadow:0 0 0 3px #10142199;}
+.framing-target-line {position:absolute;left:6%;right:6%;border-top:2px dashed #e8edff;filter:drop-shadow(0 1px 2px #0d101b);}
+.framing-target-dot.aligned,.framing-target-line.aligned {border-color:#a6ebcd;}
+.camera-practice-image {display:block;width:min(100%,calc(52dvh * var(--camera-ratio)));aspect-ratio:var(--camera-ratio);object-fit:fill;}
+@media(max-width:480px){.camera-practice-image {width:min(100%,calc(43dvh * var(--camera-ratio)));}}
+.framing-library-image {position:relative;width:min(100%,calc(45dvh * var(--reference-aspect)));min-width:0;justify-self:center;overflow:hidden;border-radius:10px;background:#10141b;}
+.framing-library-image img {display:block;width:100%;height:100%;object-fit:fill;}
+.framing-anchor-grid {position:absolute;inset:0;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:1px;background:#ffffff4f;}
+.framing-anchor-grid button {border:0;background:#121a28b3;color:#fff;padding:4px;min-width:0;font-size:.82rem;text-shadow:0 1px 2px #000;cursor:pointer;}
+.framing-anchor-grid button:focus-visible {outline:2px solid #d2ddff;outline-offset:-3px;}
+.camera-copilot .inspiration-controls button {min-height:44px;}

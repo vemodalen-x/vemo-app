@@ -3,12 +3,13 @@ import type {InspirationBoard} from '../luts/inspiration';
 import {readImage} from '../photo-file';
 import {analysisSchema,cloudModel,localModel,type CloudNotes,type PhotoFeatures} from './features';
 import {createAnalyzer,createSampler} from './local-client';
+import type {Anchor} from './framing';
 import type {Preference,ReferenceEntry,ThemeEdit} from './recommend';
 
 const editsKey='themes:v1';
 const preferencesKey='preferences:v1';
 const captureKey='capture:v1';
-export type CaptureSettings={strategy:'personal'|'balanced'|'explore';theme?:string;reference?:string};
+export type CaptureSettings={strategy:'personal'|'balanced'|'explore';theme?:string;reference?:string;anchor?:Anchor};
 const key=(model:string,hash:string)=>`analysis:${analysisSchema}:${model}:${hash}`;
 
 export async function indexReferences(boards:InspirationBoard[],signal:AbortSignal) {

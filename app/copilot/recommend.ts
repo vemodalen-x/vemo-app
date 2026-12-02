@@ -1,4 +1,5 @@
 import {recipes} from '../film';
+import {isFramingCompatible,referenceCrop,targetForReference,type Anchor} from './framing';
 import type {CloudNotes,CropBox,PhotoFeatures} from './features';
 import {preferenceBonus, rankReferences, referenceForCrop, suitableReferences, type RankedReference} from './reference-ranking';
 export {rankReferences} from './reference-ranking';
@@ -8,7 +9,7 @@ export type ReferenceEntry={id:string;hash:string;name:string;thumbnail:string;p
 export type Theme={id:string;name:string;kind:'光色'|'构图'|'题材';members:string[]};
 export type ThemeEdit={name?:string;include?:string[];exclude?:string[]};
 export type Preference=Record<string,number>;
-export type Plan={id:string;kind:string;ratio:string;aspect:number;box:CropBox;retention:number;fit:number;advice:string;lookId:string;filterReason:string;reference?:ReferenceEntry;referenceReason?:string};
+export type Plan={id:string;kind:string;ratio:string;aspect:number;box:CropBox;retention:number;fit:number;advice:string;lookId:string;filterReason:string;reference?:ReferenceEntry;referenceReason?:string;alternatives?:ReferenceEntry[]};
 const clip=(n:number,lo=0,hi=1)=>Math.min(hi,Math.max(lo,n));
 const tagsDistance=(a:string[],b:string[])=>{
   const unique=new Set([...a,...b]);
@@ -111,9 +112,12 @@ function tone(source:PhotoFeatures,match:RankedReference|undefined,preference:Pr
   return {lookId,filterReason:match?.incompatibleLight?'参考的明暗跨度较大，影调按当前光线推荐':details[lookId]};
 }
 
-export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,cloud?:CloudNotes,locked=false):Plan[]{
+export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,cloud?:CloudNotes,locked=false,manual?:Anchor):Plan[]{
   const references=suitableReferences(rankReferences(source,entries,strategy,preference,cloud),locked);
   const original=source.aspect;
+  const fixed=locked?entries[0]:undefined;
+  const target=fixed&&targetForReference(fixed,manual);
+  const layoutBox=fixed&&target&&isFramingCompatible(source,fixed,target)&&referenceCrop(source,target);
   const [cx,cy]=dims(source.composition.focus);
   const align:[number,number]=[cx<.5?1/3:2/3,cy<.5?1/3:2/3];
   const widest=original>=1?[[16/9,'16:9'],[3/2,'3:2'],[4/3,'4:3'],[1,'1:1']] as const
@@ -133,6 +137,10 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
     return [{...candidate,box,retention,fit}];
   });
   const selected:typeof filtered=[];
+  if(layoutBox){
+    selected.push({id:'reference-layout',kind:'参考构图',ratio:'原始比例',aspect:original,anchor:[.5,.5],
+      advice:'在保留当前画面重心区域的前提下，向参考位置收边。拍摄内容保持原样。',box:layoutBox,retention:1,fit:1});
+  }
   const ranked=filtered.sort((a,b)=>b.fit-a.fit);
   const addDiverse=(distance:number)=>{
     for(const item of ranked){
@@ -141,7 +149,7 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
       selected.push(item);
     }
   };
-  if(ranked[0])selected.push(ranked[0]);
+  if(!selected.length&&ranked[0])selected.push(ranked[0]);
   addDiverse(.155);addDiverse(.07);addDiverse(.035);
   const used:RankedReference[]=[];
   const hasPersonal=entries.some(entry=>!entry.boardId.startsWith('default-'));
@@ -155,6 +163,8 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
     const advice=source.composition.confidence<.12?'视觉重心不够明确，先检查主体与画面四边的关系。':item.advice;
     return {...item,advice,reference,referenceReason,...tone(source,match,preference,strategy)};
   }).sort((a,b)=>{
+    if(a.id==='reference-layout')return -1;
+    if(b.id==='reference-layout')return 1;
     const weight=(id:string)=>{const i=cloud?.preferred.indexOf(id)??-1;return i<0?0:(3-i)*.028;};
     return b.fit+weight(b.id)-a.fit-weight(a.id);
   });

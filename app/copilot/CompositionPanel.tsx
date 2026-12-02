@@ -8,11 +8,12 @@ import {createAnalyzer,createSampler} from './local-client';
 import {readCloudNote,recordFeedback,saveCloudNote} from './index';
 import {recommendPlans,type Plan,type Preference,type ReferenceEntry,type Strategy} from './recommend';
 import {requestCloudNotes} from './cloud-client';
+import {isDefaultReference,type Anchor} from './framing';
 import {cropPhoto} from './crop';
 import './copilot.css';
 
-export default function CompositionPanel({source,preview,original,name,references,lockedReference,preference,strategy,cloudAllowed,onUse,onDownload}: {
-  source:HTMLCanvasElement;preview:string;original:File|string;name:string;references:ReferenceEntry[];lockedReference?:string;preference:Preference;
+export default function CompositionPanel({source,preview,original,name,references,lockedReference,lockedAnchor,preference,strategy,cloudAllowed,onUse,onDownload}: {
+  source:HTMLCanvasElement;preview:string;original:File|string;name:string;references:ReferenceEntry[];lockedReference?:string;lockedAnchor?:Anchor;preference:Preference;
   strategy:Strategy;cloudAllowed:boolean;onUse:(file:File,plan:Plan)=>void;onDownload:(file:File)=>void;
 }){
   const [features,setFeatures]=useState<PhotoFeatures|null>(null);
@@ -36,8 +37,8 @@ export default function CompositionPanel({source,preview,original,name,reference
   const plans=useMemo(()=>{
     if(!features)return [];
     const fixed=references.find(entry=>entry.id===lockedReference);
-    return recommendPlans(features,fixed?[fixed]:references,strategy,preference,cloud??undefined,!!fixed);
-  },[features,references,lockedReference,strategy,preference,cloud]);
+    return recommendPlans(features,fixed?[fixed]:references,strategy,preference,cloud??undefined,!!fixed,lockedAnchor);
+  },[features,references,lockedReference,lockedAnchor,strategy,preference,cloud]);
   const chosen=plans.find(plan=>plan.id===selection)??plans[0];
 
   async function review(){
@@ -65,8 +66,10 @@ export default function CompositionPanel({source,preview,original,name,reference
     try{
       const file=await cropPhoto(original,chosen.box,name);
       if(!alive.current)return;
-      void recordFeedback('crop',chosen.kind,chosen.reference?.features.style??[]);
-      if(chosen.reference)void recordFeedback('reference',chosen.reference.id,chosen.reference.features.style);
+      if(!chosen.reference||!isDefaultReference(chosen.reference)){
+        void recordFeedback('crop',chosen.kind);
+        if(chosen.reference)void recordFeedback('reference',chosen.reference.id);
+      }
       if(use)onUse(file,chosen);else onDownload(file);
     }catch{if(alive.current)setStatus('无法导出这个裁剪尺寸。原始照片仍可在工作台使用。');}
     finally{if(alive.current)setBusy(null);}

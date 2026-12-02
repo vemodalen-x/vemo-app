@@ -5,12 +5,13 @@ import {editTheme,loadThemeEdits,recordFeedback,saveCloudNote,type CaptureSettin
 import {readImage} from '../photo-file';
 import {canvasOf} from '../pixels';
 import {requestCloudNotes} from './cloud-client';
+import {isDefaultReference,targetForReference,type Anchor} from './framing';
 import type {CloudNotes} from './features';
 import './copilot.css';
 
-export default function LibraryPanel({entries,themes,working,preference,capture,onCapture,onNotes,onFeedback,onThemeChange,cloudAllowed}: {
+export default function LibraryPanel({entries,themes,working,preference,capture,onCapture,onShoot,onNotes,onFeedback,onThemeChange,cloudAllowed}: {
   entries:ReferenceEntry[];themes:Theme[];working:boolean;preference:Preference;capture:CaptureSettings;
-  onCapture:(value:CaptureSettings)=>void;onNotes:(entry:ReferenceEntry,notes:CloudNotes)=>void;onFeedback:()=>void;onThemeChange:()=>void;cloudAllowed:boolean;
+  onCapture:(value:CaptureSettings)=>void;onShoot?:(value:CaptureSettings)=>void;onNotes:(entry:ReferenceEntry,notes:CloudNotes)=>void;onFeedback:()=>void;onThemeChange:()=>void;cloudAllowed:boolean;
 }){
   const [edits,setEdits]=useState<Awaited<ReturnType<typeof loadThemeEdits>>>({});
   const [selected,setSelected]=useState('');
@@ -18,6 +19,8 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
   const [rename,setRename]=useState('');
   const [adding,setAdding]=useState('');
   const [query,setQuery]=useState(false);
+  const [marking,setMarking]=useState(false);
+  const [marked,setMarked]=useState<{id:string;anchor:Anchor}>();
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const job=useRef<AbortController|null>(null);
@@ -27,6 +30,8 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
   const photo=visible.find(entry=>entry.id===photoId)??visible[0];
   const listed=useMemo(()=>query&&photo?rankReferences(photo.features,entries.filter(item=>item.id!==photo.id),capture.strategy,preference,photo.cloud).slice(0,6).map(result=>result.entry):visible,[query,photo,entries,capture.strategy,preference,visible]);
   const source=photo?.preview??photo?.thumbnail;
+  const anchor=marked?.id===photo?.id?marked?.anchor:photo?.id===capture.reference?capture.anchor:undefined;
+  const aim=photo&&targetForReference(photo,anchor);
 
   async function changeTheme(edit: {name?:string;include?:string[];exclude?:string[]}){
     if(!theme)return;
@@ -50,31 +55,52 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
     }catch(error){if(!controller.signal.aborted)setNotice(error instanceof Error?error.message:'云端复核暂时失败。');}
     finally{if(job.current===controller)job.current=null;if(!controller.signal.aborted)setBusy(false);}
   }
-  function applyReference(){
+  function applyReference(shoot=false){
     if(!photo||!theme)return;
-    onCapture({...capture,theme:theme.id,reference:photo.id});
-    void recordFeedback('reference',photo.id,photo.features.style).then(onFeedback);
-    setNotice('已设为下次取景的参考。');
+    const setting={...capture,theme:theme.id,reference:photo.id,anchor};
+    if(shoot&&onShoot){onShoot(setting);return;}
+    onCapture(setting);
+    setNotice('构图参考已锁定。下次取景会沿用这张图。');
   }
   if(!theme)return <p className="copilot-status" role="status">{working?'正在索引参考图。你可以先拍照或继续调色。':'暂无可用参考。请在「我的灵感」中添加图片。'}</p>;
   return <section className="copilot-body" aria-label="审美主题">
     <div className="copilot-theme-bar">
-      <label>主题<select value={theme.id} onChange={event=>{setSelected(event.target.value);setPhotoId('');setQuery(false);setRename('');}}>{themes.map(item=><option key={item.id} value={item.id}>{item.kind} · {item.name} · {item.members.length} 张</option>)}</select></label>
+      <label>主题<select value={theme.id} onChange={event=>{setSelected(event.target.value);setPhotoId('');setMarking(false);setQuery(false);setRename('');}}>{themes.map(item=><option key={item.id} value={item.id}>{item.kind} · {item.name} · {item.members.length} 张</option>)}</select></label>
       <label>推荐策略<select value={capture.strategy} onChange={event=>onCapture({...capture,strategy:event.target.value as Strategy})}><option value="personal">个人风格</option><option value="balanced">平衡推荐</option><option value="explore">审美探索</option></select></label>
     </div>
-    {photo&&source&&<div className="copilot-library-preview"><img src={source} alt={photo.name}/><div className="copilot-detail">
+    {photo&&source&&<div className="copilot-library-preview">
+      <div className="framing-library-image" style={{aspectRatio:photo.features.aspect,'--reference-aspect':photo.features.aspect} as React.CSSProperties}>
+        <img src={source} alt={photo.name}/>
+        {aim&&(aim.kind==='line'
+          ?<span className="framing-target-line" aria-hidden="true" style={{top:aim.anchor.y*100+'%'}}/>
+          :<span className="framing-target-dot" aria-hidden="true" style={{left:aim.anchor.x*100+'%',top:aim.anchor.y*100+'%'}}/>)}
+        {marking&&<div className="framing-anchor-grid" aria-label="选择参考重心">
+          {['上','中','下'].flatMap((row,y)=>['左','中','右'].map((column,x)=>{
+            const next={x:[.26,.5,.74][x],y:[.26,.5,.74][y]};
+            return <button key={row+column} type="button" aria-label={'参考重心 '+row+column} onClick={()=>{setMarked({id:photo.id,anchor:next});setMarking(false);}}>{row+column}</button>;
+          }))}
+        </div>}
+      </div>
+      <div className="copilot-detail">
       <p><strong>{photo.name}</strong> · {photo.boardName}</p>
       <p>{photo.features.composition.tags.slice(0,3).join(' · ')} · {photo.features.style.join(' · ')}</p>
       <div className="copilot-palette" aria-label="参考色板">{photo.features.color.palette.map(color=><i key={color} style={{background:color}}/>)}</div>
+      <p>{aim?.manual?'构图目标采用你标记的重心。':aim?.kind==='line'?'可借用横线在画面中的位置。':aim?'可借用画面的重心和留白。':'选一个重心位置，即可为这张图建立取景目标。'}</p>
       {photo.cloud&&<p>{photo.cloud.scene} · {photo.cloud.subject} · {photo.cloud.lighting} · {photo.cloud.style}</p>}
       <div className="dual">
-        <button className="primary" type="button" onClick={applyReference}>{capture.reference===photo.id?'已设为外拍参考':'设为外拍参考'}</button>
-        <button className="secondary" type="button" disabled={!!preference['favorite:'+photo.id]} onClick={()=>void recordFeedback('favorite',photo.id,photo.features.style).then(onFeedback)}>{preference['favorite:'+photo.id]?'已收藏':'收藏作品'}</button>
+        {onShoot&&<button className="primary" type="button" onClick={()=>applyReference(true)}>按这张图取景</button>}
+        <button className="secondary" type="button" onClick={()=>applyReference()}>{capture.reference===photo.id?'保存参考设置':'设为外拍参考'}</button>
+        <button className="secondary" type="button" aria-expanded={marking} onClick={()=>setMarking(!marking)}>{marking?'关闭标记':'标记参考重心'}</button>
+        {aim?.manual&&<button className="secondary" type="button" onClick={()=>{
+          setMarked(undefined);
+          if(capture.reference===photo.id)onCapture({...capture,anchor:undefined});
+        }}>恢复自动重心</button>}
+        {!isDefaultReference(photo)&&<button className="secondary" type="button" disabled={!!preference['favorite:'+photo.id]} onClick={()=>void recordFeedback('favorite',photo.id,photo.features.style).then(onFeedback)}>{preference['favorite:'+photo.id]?'已收藏':'收藏作品'}</button>}
         <button className="secondary" type="button" aria-pressed={query} onClick={()=>setQuery(!query)}>{query?'返回主题':'找相似作品'}</button>
       </div>
     </div></div>}
     <div className="copilot-reference-grid" aria-label={query?'相似作品':'主题照片'}>
-      {listed.map(entry=><button className="secondary" type="button" key={entry.id} title={entry.name} aria-pressed={entry.id===photo?.id} onClick={()=>{setPhotoId(entry.id);if(query){setSelected(themes.find(item=>item.members.includes(entry.id))?.id??theme.id);setQuery(false);}}}><img src={entry.thumbnail} alt={entry.name} loading="lazy" decoding="async"/></button>)}
+      {listed.map(entry=><button className="secondary" type="button" key={entry.id} title={entry.name} aria-pressed={entry.id===photo?.id} onClick={()=>{setPhotoId(entry.id);setMarking(false);if(query){setSelected(themes.find(item=>item.members.includes(entry.id))?.id??theme.id);setQuery(false);}}}><img src={entry.thumbnail} alt={entry.name} loading="lazy" decoding="async"/></button>)}
     </div>
     {query&&listed.length===0&&<p className="copilot-status">添加更多灵感图后可检索相似作品。</p>}
     <details className="copilot-cloud"><summary>编辑主题</summary>
