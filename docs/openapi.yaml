@@ -132,6 +132,15 @@ paths:
                   type: string
                   enum: [standard, high]
                   default: standard
+                finish:
+                  type: string
+                  enum: [natural, expressive]
+                  default: expressive
+                  description: Local photographic finishing direction compiled into the provider prompt.
+                revision:
+                  type: string
+                  enum: [separation, fidelity]
+                  description: Optional refinement brief for a separately confirmed edit of the original.
                 width:
                   type: integer
                   minimum: 1

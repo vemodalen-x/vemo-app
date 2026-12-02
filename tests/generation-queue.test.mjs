@@ -32,20 +32,25 @@ test('accepted edit finishes after HTTP response, withstands duplicate delivery 
     assert.equal((await (await runtime.dispatchFetch(base+'/api/status')).json()).delivery,'queue');
     const job={id:randomUUID(),token:randomUUID()};
     const headers={ Origin:base, 'Idempotency-Key':job.id, 'X-Luma-Job-Token':job.token };
-    const form=()=>{
+    const form=(finish='expressive')=>{
       const body=new FormData();
       for(const key of ['original','reference'])body.set(key,new Blob([jpeg],{type:'image/jpeg'}),key+'.jpg');
       body.set('recipe','noon-in-color');
       body.set('adjust','{"strength":60,"exposure":0,"temp":0}');
       body.set('width','48');
       body.set('height','32');
+      body.set('finish',finish);
+      body.set('revision','separation');
       return body;
     };
-    const submit=async()=>{
-      const payload=new Response(form());
+    const submit=async finish=>{
+      const payload=new Response(form(finish));
       return runtime.dispatchFetch(base+'/api/generate',{method:'POST',
         headers:{...headers,'Content-Type':payload.headers.get('Content-Type')},body:await payload.arrayBuffer()});
     };
+    const invalid=await submit('arbitrary prompt');
+    assert.equal(invalid.status,400);
+    assert.equal((await invalid.json()).code,'invalid_finish');
     const response=await submit();
     assert.equal(response.status,202,await response.clone().text());
     assert.equal((await response.json()).state,'queued');

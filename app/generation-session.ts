@@ -1,6 +1,7 @@
+import type { Finish, FinishRevision } from '../domain/ai-finish';
 import { apiPaths, type GenerationInput, type GenerationJob, type GenerationJobKey } from '../domain/api-contract';
 
-export type SavedGeneration = GenerationJobKey & { grade: string; createdAt: number };
+export type SavedGeneration = GenerationJobKey & { grade: string; createdAt: number; finish?: Finish; revision?: FinishRevision };
 const tokenHeader = 'X-Luma-Job-Token';
 const storageKey = (project: string) => 'luma-generation:' + project;
 const hour = 60 * 60 * 1000;
@@ -11,8 +12,8 @@ export class GenerationError extends Error {
   }
 }
 
-export function rememberGeneration(project: string, grade: string) {
-  const value: SavedGeneration = { id: crypto.randomUUID(), token: crypto.randomUUID(), grade, createdAt: Date.now() };
+export function rememberGeneration(project: string, grade: string, finish: Finish, revision?: FinishRevision) {
+  const value: SavedGeneration = { id: crypto.randomUUID(), token: crypto.randomUUID(), grade, createdAt: Date.now(), finish, revision };
   try { localStorage.setItem(storageKey(project), JSON.stringify(value)); } catch { /* This request can still work within the tab. */ }
   return value;
 }
@@ -51,6 +52,8 @@ export async function submitGeneration(input: GenerationInput, job: GenerationJo
   form.set('recipe', input.recipe);
   form.set('adjust', JSON.stringify(input.adjust));
   form.set('preset', input.preset);
+  if (input.finish) form.set('finish', input.finish);
+  if (input.revision) form.set('revision', input.revision);
   form.set('width', String(input.width));
   form.set('height', String(input.height));
   return readJob(await fetch(apiPaths.generate, { method: 'POST', headers: { ...auth(job), 'Idempotency-Key': job.id }, body: form }));

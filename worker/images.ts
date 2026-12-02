@@ -1,5 +1,6 @@
 import { apiPaths, type GenerationStatus } from '../domain/api-contract';
 import { adaptiveRecipe, recipes, editingPrompt, type Adjust } from '../domain/film';
+import { isFinish, isFinishRevision } from '../domain/ai-finish';
 import { generationPresets, generationSize, isGenerationPreset, maxGenerationInputBytes } from '../domain/generation-settings';
 import { cloudReady, getJobIdentity, jobTokenHeader, reserveOperation, unavailable, type CloudEnv } from './cloud-budget';
 import { apiReply, BodyLimitError, jpegSize, readLimited } from './io';
@@ -54,6 +55,11 @@ export async function images(request: Request, env: CloudEnv, origin = new URL(r
   const recipeId = form.get('recipe');
   const recipe = recipeId === adaptiveRecipe.id ? adaptiveRecipe : recipes.find(item => item.id === recipeId);
   const selected = form.get('preset') ?? 'standard';
+  const finish = form.get('finish') ?? 'expressive';
+  const revision = form.get('revision');
+  if (!isFinish(finish) || (revision !== null && !isFinishRevision(revision))) {
+    return apiReply({ error: '请选择有效的 AI 润色方向。', code: 'invalid_finish' }, 400);
+  }
   if (!recipe || !original || !reference || !validAdjustment(adjustment) || !isGenerationPreset(selected)) {
     return apiReply({ error: '请重新选择 JPEG 照片、影调和成片规格。', code: 'invalid_input' }, 400);
   }
@@ -70,7 +76,7 @@ export async function images(request: Request, env: CloudEnv, origin = new URL(r
   body.set('output_format', 'jpeg');
   body.set('quality', preset.quality);
   if (selected === 'high') body.set('output_compression', '92');
-  body.set('prompt', editingPrompt(recipe, adjustment));
+  body.set('prompt', editingPrompt(recipe, adjustment, finish, revision ?? undefined));
   body.append('image[]', original, 'original.jpg');
   body.append('image[]', reference, 'reference.jpg');
 

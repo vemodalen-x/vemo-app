@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: '在八个场景中比较六种 Image Gen 风格迁移与对应的 3D LUT，查看每组实际使用的提示词。',
 };
 
-type SearchParams = { scene?: string | string[]; style?: string | string[]; pair?: string | string[] };
+type SearchParams = { scene?: string | string[]; style?: string | string[]; pair?: string | string[]; revision?: string | string[] };
 
 export default async function StudiesPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const query = await searchParams;
@@ -32,6 +32,7 @@ export default async function StudiesPage({ searchParams }: { searchParams: Prom
         initialScene={typeof query?.scene === 'string' ? query.scene : null}
         initialStyle={typeof query?.style === 'string' ? query.style : null}
         initialPair={typeof query?.pair === 'string' ? query.pair : null}
+        initialEarlier={query?.revision === 'previous'}
       />
     </>
   );

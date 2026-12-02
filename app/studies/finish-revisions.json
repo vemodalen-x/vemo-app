@@ -1,0 +1,29 @@
+{
+  "s6-night": {
+    "label": "夜摊 · 冷暖光分离",
+    "notes": [
+      "左侧湿路的青蓝反光",
+      "红灯笼的纸纹和骨架",
+      "摊主脸和手上的暖光"
+    ],
+    "prompt": "AI photographic finishing, side-by-side study. Edit this exact original image, aspect 3:2 landscape, single full bleed photograph with identical crop and no borders. Keep the exact night vendor, face, expression, pose, head wrap, hands and paper bag, people on left, stall, roof beams, red hanging lanterns, lamp, sausage grill, every object and placement. Art direction: high-impact, believable late-night film print. In the existing dark lane, reveal only a focused cyan-blue separation in existing wet street glints and the timber shadow planes; shape remaining darkness to rich ink blue-black. Pull back orange color pollution from neutral surfaces and retain deep crimson lantern fabric; recover visible lantern ribs and paper folds while lighting the vendor's cheek and hands distinctly under the existing amber practical. Use local contrast on dark wood and grill only, subtle low-radius halation around existing lantern cores only, and gentle fine film grain. Deliberately give the viewer a far more distinct blue-vs-copper split with tactile detail and shadow layering immediately apparent at thumbnail size. Warm skin remains plausible and shadows remain dark. No added lamps, smoke, signage, text, people, objects or landscape, and no crop or geometric shift."
+  },
+  "s3-baroque": {
+    "label": "窗边人像 · 巴洛克侧光",
+    "notes": [
+      "颧骨与领口上的侧光",
+      "天空与发丝的明暗分离",
+      "亚麻衣料的褶皱和纹理"
+    ],
+    "prompt": "AI photographic finishing. Edit this exact 2:3 vertical photo as a visibly dramatic fine-art Baroque photographic print, with the same frame, perspective and person. Preserve the woman's exact facial identity, gaze to the right, features, pose and shirt, each hair mass, window frame, stone jamb, skyline and garden layout. Preserve all objects and the direction of the original directional window light. Substantially shape perceived lighting locally: darken the background, window recess and the already shaded side into deep umber with detail, suppress bright blue sky to slate-blue, and sculpt an existing warm pool on cheek, nose bridge, neck and a few folds of ivory linen. Keep fine hair rim, pores and linen weave, subtle organic grain, amber in highlights and neutral pleasing skin. Strong visible depth and local highlight-to-shadow separation compared to a global LUT. The viewer should notice this lighting design at small size. Avoid changing expression, structure, crop, skin melanin, adding windows, light sources, makeup, vignetting halos, painterly strokes or fabricated detail. One full-bleed photograph."
+  },
+  "s5-taiwan": {
+    "label": "雨街 · 克制的蓝调",
+    "notes": [
+      "湿地砖与沥青的细节",
+      "路口的红色反光",
+      "左侧店内的局部暖光"
+    ],
+    "prompt": "AI photographic finishing. Edit this exact 3:2 horizontal rain-wet street image into a quiet, distinctly textured and selective Taiwan New Cinema-inspired photographic print. Preserve exact geometry including shop openings, windows, signs and their real shapes and text, umbrella walker and pose, cars, the overhead red signal, lights and street reflections. Same perspective and framing, one full-bleed photograph. Give it a clear after-edit identity: foreground awning and storefront go near charcoal, cool gray concrete is restrained and receding without purple tint, the warm shop pool on the left and red signal reflection remain small, decisively richer color accents with intact separation. Local tonal gradients bring out wet asphalt texture where the existing lights reflect, with restrained grain and natural highlight roll-off. Keep blue hour darkness and wet glints readable. Avoid scene changes, added people, beams, rain, fog or sign changes, clipped blacks, fake halos and an overall blue filter."
+  }
+}

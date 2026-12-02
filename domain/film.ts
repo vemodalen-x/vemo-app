@@ -70,6 +70,4 @@ export const adaptiveRecipe: Recipe = {
 };
 export type Adjust = { strength:number; exposure:number; temp:number };
 export const defaults:Adjust={strength:75,exposure:0,temp:0};
-export function editingPrompt(recipe:Recipe,a:Adjust) {
-  return 'Edit the FIRST photograph, using the SECOND image only as a reference for the color grade. Create a single photographic image. Style: '+recipe.en+'. Lighting: '+recipe.light+'. Grade strength: '+a.strength+'%. Relative exposure compensation: '+a.exposure+' EV; additional warmth on a -100 to 100 scale: '+a.temp+'. Preserve the original identity, faces, pose, objects, framing, aspect ratio, perspective and existing light direction. Keep natural textures and credible local illumination. Do not invent objects, add text or change the composition.';
-}
+export { editingPrompt } from './ai-finish';

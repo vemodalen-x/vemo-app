@@ -5,6 +5,8 @@ import {
   Check, ChevronsLeftRight, Code2, Columns2, Copy, Download, Link2, Rows3, ScanLine,
 } from 'lucide-react';
 import studyData from './studies.json';
+import finishRevisions from './finish-revisions.json';
+const revisions:Record<string,{label:string;notes:string[];prompt:string}>=finishRevisions;
 
 const { scenes, styles, cases } = studyData;
 const studies: Record<string, { size: number[]; prompt: string }> = cases;
@@ -41,8 +43,8 @@ function findPair(id: string | null) {
   return imagePairs.find(pair => pair.id === id) ?? imagePairs[0];
 }
 
-function studyUrl(scene: string, style: string, pair: string) {
-  return '/studies?' + new URLSearchParams({ scene, style, pair }).toString();
+function studyUrl(scene: string, style: string, pair: string, earlier=false) {
+  return '/studies?' + new URLSearchParams({ scene, style, pair, ...(earlier?{revision:'previous'}:{}) }).toString();
 }
 
 async function copyText(text: string) {
@@ -104,19 +106,20 @@ function ImageCaption({ image, side }: { image: StudyImage; side: 'A' | 'B' }) {
         <span className="studies-side" aria-hidden="true">{side}</span>
         <ImageLabel kind={image.kind} />
       </span>
-      <a href={image.file} download={image.name} aria-label={'下载 ' + imageLabels[image.kind] + ' JPG'}>
-        <Download size={15} aria-hidden="true" /><span>JPG</span>
+      <a href={image.file} download={image.name} aria-label={'下载 ' + imageLabels[image.kind] + (image.name.endsWith('.webp')?' WebP':' JPG')}>
+        <Download size={15} aria-hidden="true" /><span>{image.name.endsWith('.webp')?'WebP':'JPG'}</span>
       </a>
     </figcaption>
   );
 }
 
 export function StudyGallery({
-  initialScene, initialStyle, initialPair,
+  initialScene, initialStyle, initialPair, initialEarlier,
 }: {
   initialScene: string | null;
   initialStyle: string | null;
   initialPair: string | null;
+  initialEarlier: boolean;
 }) {
   const [selection, setSelection] = useState(() => ({
     scene: findScene(initialScene),
@@ -125,6 +128,7 @@ export function StudyGallery({
   }));
   const [comparison, setComparison] = useState<'side-by-side' | 'slider'>('side-by-side');
   const [split, setSplit] = useState(50);
+  const [earlier,setEarlier]=useState(initialEarlier);
   useEffect(() => {
     if (window.matchMedia('(max-width: 640px)').matches) setComparison('slider');
   }, []);
@@ -135,6 +139,9 @@ export function StudyGallery({
   const { scene, style, pair } = selection;
   const id = scene.id + '-' + style.id;
   const study = studies[id];
+  const revision = revisions[id];
+  const activeRevision = earlier?undefined:revision;
+  const activePrompt = activeRevision?.prompt??study.prompt;
   const [width, height] = study.size;
   const assets = '/study-assets/' + scene.id + '/' + style.id;
   const originalFile = '/samples/' + scene.id + '.jpg';
@@ -144,8 +151,10 @@ export function StudyGallery({
       name: scene.id + '-Original.jpg', alt: scene.title + ' · 原图',
     },
     imagegen: {
-      kind: 'imagegen', preview: assets + '/ImageGen.webp', file: assets + '/ImageGen.jpg',
-      name: id + '-ImageGen.jpg', alt: scene.title + ' · ' + style.name + ' · Image Gen',
+      kind: 'imagegen', preview: assets + (activeRevision?'/ImageGen-v2.webp':'/ImageGen.webp'),
+      file: assets + (activeRevision?'/ImageGen-v2.webp':'/ImageGen.jpg'),
+      name: id + (activeRevision?'-AI-v2.webp':'-ImageGen.jpg'),
+      alt: scene.title + ' · ' + style.name + (activeRevision?' · 局部精修版':' · Image Gen'),
     },
     lut: {
       kind: 'lut', preview: assets + '/LUT-on-original.webp', file: assets + '/LUT-on-original.jpg',
@@ -164,9 +173,11 @@ export function StudyGallery({
   function select(nextScene: typeof scene, nextStyle: typeof style, nextPair = pair) {
     if (nextScene === scene && nextStyle === style && nextPair === pair) return;
     clearCopyStatus();
+    const sameStudy=nextScene===scene&&nextStyle===style;
+    if(!sameStudy)setEarlier(false);
     setSelection({ scene: nextScene, style: nextStyle, pair: nextPair });
     setSplit(50);
-    window.history.pushState(null, '', studyUrl(nextScene.id, nextStyle.id, nextPair.id));
+    window.history.pushState(null, '', studyUrl(nextScene.id, nextStyle.id, nextPair.id, sameStudy&&earlier));
   }
 
   useEffect(() => {
@@ -177,6 +188,7 @@ export function StudyGallery({
         style: findStyle(query.get('style')),
         pair: findPair(query.get('pair')),
       });
+      setEarlier(query.get('revision')==='previous');
       clearCopyStatus();
       setSplit(50);
     }
@@ -186,7 +198,7 @@ export function StudyGallery({
 
   useEffect(() => {
     prompt.current?.scrollTo({ top: 0 });
-  }, [id]);
+  }, [id,earlier]);
 
   useEffect(() => {
     if (!notice) return;
@@ -196,7 +208,7 @@ export function StudyGallery({
 
   async function copy(kind: 'prompt' | 'link') {
     const token = ++request.current;
-    const value = kind === 'prompt' ? study.prompt : new URL(studyUrl(scene.id, style.id, pair.id), window.location.origin).href;
+    const value = kind === 'prompt' ? activePrompt : new URL(studyUrl(scene.id, style.id, pair.id, earlier), window.location.origin).href;
     const copied = await copyText(value);
     if (request.current !== token) return;
     setCopyState(copied ? kind : 'idle');
@@ -223,6 +235,14 @@ export function StudyGallery({
           <p>比较原图、Image Gen 成片和 LUT 套用图，并查看实际使用的提示词。</p>
         </div>
         <span className="studies-count">8 个场景 <b>×</b> 6 种滤镜</span>
+      </div>
+
+      <div className="studies-revisions" aria-label="局部精修案例">
+        <strong>局部精修案例</strong>
+        {Object.entries(revisions).map(([key,item])=>{
+          const [sceneId,styleId]=key.split('-');
+          return <button key={key} type="button" aria-pressed={id===key} onClick={()=>select(findScene(sceneId),findStyle(styleId),imagePairs[2])}>{item.label}</button>;
+        })}
       </div>
 
       <section className="studies-scenes" aria-label="选择场景">
@@ -288,6 +308,18 @@ export function StudyGallery({
               </button>
             ))}
           </div>
+
+          {revision&&pair.id!=='original-lut'&&<div className="studies-revision-panel">
+            <div role="group" aria-label="AI 成片版本" className="studies-switch">
+              {[false,true].map(value=><button key={String(value)} type="button" aria-pressed={earlier===value} onClick={()=>{
+                if(value===earlier)return;
+                setEarlier(value);
+                clearCopyStatus();
+                window.history.pushState(null,'',studyUrl(scene.id,style.id,pair.id,value));
+              }}>{value?'初版 AI':'局部精修版'}</button>)}
+            </div>
+            {activeRevision&&<p>观察 {activeRevision.notes.join(' · ')}</p>}
+          </div>}
 
           {comparison === 'side-by-side' ? (
             <div className="studies-pair">
@@ -358,11 +390,11 @@ export function StudyGallery({
             <div className="studies-input-title"><Rows3 size={15} /><h3>图片输入顺序</h3></div>
             <ol className="studies-inputs">
               <li><span>待编辑原图</span><strong>{scene.title}</strong></li>
-              {styleReferences[style.id].map(name => <li key={name}><span>风格参考</span><strong>{name}</strong></li>)}
+              {!activeRevision&&styleReferences[style.id].map(name => <li key={name}><span>风格参考</span><strong>{name}</strong></li>)}
             </ol>
-            <div className="studies-english-label"><h3>原始提示词</h3><span>EN</span></div>
+            <div className="studies-english-label"><h3>{activeRevision?'局部精修提示词':'原始提示词'}</h3><span>EN</span></div>
             <div className="studies-prompt-text" tabIndex={0} lang="en" ref={prompt} aria-label="Original Image Gen prompt">
-              {study.prompt}
+              {activePrompt}
             </div>
           </div>
         </aside>

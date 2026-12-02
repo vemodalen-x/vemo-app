@@ -27,6 +27,8 @@ import {useCopilot} from './copilot/use-copilot';
 import {getGenerationStatus} from './api-client';
 import {awaitGeneration,downloadGeneration,forgetGeneration,GenerationError,loadGeneration,rememberGeneration,submitGeneration,type SavedGeneration} from './generation-session';
 import {ProjectPanel} from './project-panel';
+import {finishOptions,type Finish,type FinishRevision} from '../domain/ai-finish';
+import type {FinishReview} from '../domain/finish-review';
 import type {GenerationJob} from '../domain/api-contract';
 import {gradeOf,listProjects,readProjectImage,recipeOf,type Project,type ProjectGrade} from './project-store';
 import {useStudioProject} from './use-studio-project';
@@ -42,7 +44,7 @@ type Photo={original:File|string;canvas:HTMLCanvasElement;small:HTMLCanvasElemen
 type Dialog='help'|'generation'|'inspiration'|'look-study'|'camera'|'composition'|'copilot-settings'|'capture-reference'|'projects'|null;
 type Pair='original-lut'|'original-ai'|'lut-ai';
 type ReferencePhoto={canvas:HTMLCanvasElement;thumbnail:string;name:string};
-type AIResult={url:string;width:number;height:number;requestedSize?:string;modelLabel?:string};
+type AIResult={url:string;finish?:Finish;revision?:FinishRevision;width:number;height:number;requestedSize?:string;modelLabel?:string};
 const familyFilters = [
   {id:'all',name:'全部收录'},
   {id:'real',name:'实拍样片'},
@@ -98,6 +100,16 @@ export default function Studio(){
  const exportLock=useRef(false);
  const [backgroundGeneration,setBackgroundGeneration]=useState(false);
  const [generationPreset,setGenerationPreset]=useState<GenerationPreset>(defaultGenerationPreset);
+ const [finish,setFinish]=useState<Finish>('expressive');
+ const [finishReview,setFinishReview]=useState<{url:string;value:FinishReview}|null>(null);
+ const assessment=finishReview?.url===output?.url?finishReview?.value:undefined;
+ useEffect(()=>{
+   if(dialog!=='generation'||!photo||!output)return;
+   let current=true;
+   void import('./finish-review-client').then(module=>module.reviewRenderedFinish(photo.small,output.url,recipe,adj))
+     .then(value=>{if(current)setFinishReview({url:output.url,value});}).catch(()=>{});
+   return()=>{current=false;};
+ },[dialog,photo,output,recipe,adj]);
  const input=useRef<HTMLInputElement>(null),version=useRef(0),jobLock=useRef(false),gradeVersion=useRef(0),dragDepth=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const selected=recipe.id,preset=!!photo?.sample&&selected==='warm'&&adj.strength===75&&adj.temp===0&&adj.exposure===0;
  const say=useCallback((message:string)=>{setNotice(message);if(timer.current)clearTimeout(timer.current);timer.current=setTimeout(()=>setNotice(''),4600);},[]);
@@ -405,7 +417,7 @@ export default function Studio(){
    try {
      const image=await readImage(url);
      if(rev!==gradeVersion.current||signal?.aborted){URL.revokeObjectURL(url);return;}
-     setOutput({url,width:image.naturalWidth,height:image.naturalHeight,requestedSize:result.requestedSize??undefined,modelLabel:result.model??undefined});
+     setOutput({url,finish:job.finish,revision:job.revision,width:image.naturalWidth,height:image.naturalHeight,requestedSize:result.requestedSize??undefined,modelLabel:result.model??undefined});
      setPair('lut-ai');
    } catch (error) {URL.revokeObjectURL(url);throw error;}
  },[]);
@@ -424,7 +436,7 @@ export default function Studio(){
    }).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
    return()=>{controller.abort();if(!jobLock.current)setBusy(false);};
  },[dialog,photo,projectKey,fingerprint,placeResult]);
- const generate=async()=>{
+ const generate=async(revision?:FinishRevision)=>{
   if(!photo||!ready||jobLock.current||busy)return;
   jobLock.current=true;setBusy(true);setJobError('');setBackgroundGeneration(false);
   const rev=gradeVersion.current;
@@ -436,9 +448,9 @@ export default function Studio(){
       generationJpeg(src),renderGradedJpeg(src,recipe,adj,.93,maxGenerationInputBytes),
     ]);
     if(rev!==gradeVersion.current)return;
-    job=rememberGeneration(projectKey,fingerprint);
+    job=rememberGeneration(projectKey,fingerprint,finish,revision);
     const input={original:originalJpeg,reference:referenceJpeg,recipe:recipe.id,
-      adjust:adj,preset:generationPreset,width:photo.width,height:photo.height};
+      adjust:adj,preset:generationPreset,finish,revision,width:photo.width,height:photo.height};
     const result=await submitGeneration(input,job);
     if(result.state==='queued'){
       setBackgroundGeneration(true);
@@ -658,8 +670,13 @@ export default function Studio(){
     <div className="generation-pair">
       {pair!=='lut-ai'&&<figure><img src={baseUrl} alt="原图"/><figcaption>原图</figcaption></figure>}
       {pair!=='original-ai'&&<figure><div className="generation-preview"><PhotoGrade source={photo?.small} recipe={recipe} adjustment={adj} className="generation-graded" label="LUT 应用图" bankReady={bankReady}/></div><figcaption>LUT 应用图</figcaption></figure>}
-      {pair!=='original-lut'&&output&&<figure><img src={output.url} alt="AI 成片"/><figcaption>{output.modelLabel?'请求 '+output.modelLabel:'AI 样片'} · {actualSize} px</figcaption></figure>}
+      {pair!=='original-lut'&&output&&<figure><img src={output.url} alt="AI 成片"/><figcaption>{output.modelLabel?(output.finish?finishOptions[output.finish].label+' · ':'')+'请求 '+output.modelLabel:'AI 样片'} · {actualSize} px</figcaption></figure>}
     </div>
+    {output&&assessment&&<section className="finish-review" aria-label="成片观察">
+      <strong>{assessment.kind==='subtle'?'这次精修变化偏轻':assessment.kind==='inspect'?'建议放大检查结构和极端明暗':'成片与原图、LUT 有可见变化'}</strong>
+      <p>{assessment.kind==='subtle'?'可试一次局部光影加强，重点拉开受光区域与背景。':assessment.kind==='inspect'?'留意边缘位置、暗部和亮部是否符合预期。':'切换到「LUT / AI」，观察主体的光影、背景层次和表面质感。'}</p>
+      <details><summary>查看本机差异测量</summary><p>平均色差 ΔE76 · 对原图 {assessment.originalDifference.toFixed(1)} · 对 LUT {assessment.lutDifference.toFixed(1)}。色差反映变化幅度，审美和人物一致性请以对照图为准。</p></details>
+    </section>}
     <div className="dual"><button className="secondary" onClick={exportPhoto} disabled={exporting}><Download size={16}/>{exporting?'正在导出…':'下载 LUT 应用图'}</button>
       <button className="secondary" onClick={exportLook}><Download size={16}/>下载 33³ LUT</button>
       {output&&<button className="secondary" onClick={async()=>{try{const r=await fetch(output.url);if(!r.ok)throw Error();const image=await r.blob();const extension=image.type==='image/png'?'png':image.type==='image/webp'?'webp':'jpg';saveBlob(image,'Luma-AI-'+recipe.id+'-'+output.width+'x'+output.height+'.'+extension);say('AI 成片已导出')}catch{say('下载失败，请重试。')}}}><Download size={16}/>下载 AI 成片</button>}
@@ -667,6 +684,15 @@ export default function Studio(){
     {resizedOutput&&<p className="service-info">Pikso 返回 {actualSize} px，目标尺寸为 {output.requestedSize?.replace('x',' × ')} px。</p>}
     {!output&&preset&&<button className="text-btn" disabled={busy} onClick={showAISample}>查看这套配方的 AI 样片</button>}
     {ready===null?<p role="status">正在检查 AI 生成服务…</p>:ready?<>
+      <fieldset className="generation-quality" disabled={busy}>
+        <legend>AI 精修方向</legend>
+        <div className="generation-options">{(Object.keys(finishOptions) as Finish[]).map(id=>(
+          <label key={id} className="generation-option">
+            <input type="radio" name="generation-finish" value={id} checked={finish===id} onChange={()=>{setFinish(id);setJobError('');}}/>
+            <span><strong>{finishOptions[id].label}</strong><small>{finishOptions[id].description}</small></span>
+          </label>
+        ))}</div>
+      </fieldset>
       <fieldset className="generation-quality" disabled={busy}>
         <legend>AI 成片规格</legend>
         <div className="generation-options">
@@ -681,11 +707,14 @@ export default function Studio(){
         <p className="generation-dimensions">目标尺寸 {plannedSize} px，实际尺寸以 Pikso 返回为准。</p>
       </fieldset>
       <p>确认后，原图和 LUT 应用图将发送至 Pikso。本次生成由工作台的 Pikso 账户结算。</p>
-      <button className="primary" disabled={busy||!photo} onClick={generate}><Sparkles className={busy?'working-icon':undefined} size={16}/>{busy?'正在生成光影…':output?'按当前规格重新生成':'确认并生成 AI 成片'}</button>
-      {!busy&&!output&&jobError&&loadGeneration(projectKey,fingerprint)&&<button className="secondary" type="button" onClick={recoverGeneration}>恢复上次成片</button>}
+      <button className="primary" disabled={busy||!photo} onClick={()=>void generate()}><Sparkles className={busy?'working-icon':undefined} size={16}/>{busy?'正在生成光影…':output?'按当前设置重新生成':'确认并生成 AI 成片'}</button>
+      {output?.modelLabel&&assessment?.revision&&<button type="button" className="secondary finish-retry" disabled={busy}
+        onClick={()=>void generate(assessment.revision)}>{assessment.revision==='separation'?'再生成一次 · 强化局部层次':'再生成一次 · 优先保护细节'}</button>}
+      {!busy&&jobError&&loadGeneration(projectKey,fingerprint)&&<button className="secondary" type="button" onClick={recoverGeneration}>恢复上次成片</button>}
       {busy&&<p role="status" className="generation-progress">{backgroundGeneration?'已提交后台队列。离开页面后，可回到当前项目恢复成片。':'正在处理或恢复成片。完成的成片可在一小时内恢复。'}</p>}
     </>:<p className="service-info">AI 生成暂不可用。你仍可预览和下载 LUT 应用图。</p>}
-    <details><summary>查看光影指令</summary><p className="prompt">{editingPrompt(recipe,adj)}</p></details>
+    <details><summary>查看当前光影指令</summary><p className="prompt">{editingPrompt(recipe,adj,finish)}</p></details>
+    {output?.revision&&output.finish&&<details><summary>查看这张成片的迭代指令</summary><p className="prompt">{editingPrompt(recipe,adj,output.finish,output.revision)}</p></details>}
     {jobError&&<p role="alert" className="error">{jobError}</p>}
   </div></Modal>}
   {notice&&<div className="toast" role="status">{notice}<button aria-label="关闭提示" onClick={()=>setNotice('')}><X size={14}/></button></div>}

@@ -9,7 +9,7 @@
 | `GET /api/status` | 无 | `{ "ready": false, "requiresSignIn": false }` | 判断 AI 成片是否配置。确认密钥、D1 和 R2 已绑定。不会向 Provider 探测 |
 | `GET /api/copilot/config` | 无 | `{ "cloud": false, "model": null }` | 判断构图云端复核是否开启 |
 | `POST /api/copilot/vision` | JSON，交给 Provider 的 JPEG data URL、候选 ID 数组和 `consent: true` | `{ "notes": {...}, "model": "...", "schema": 1 }` | 可选的高层场景、主体、光线和构图复核 |
-| `POST /api/generate` | multipart，`original`、`reference`、`recipe`、`adjust` 和可选尺寸、预设 | `{ "image": "data:image/…", "model": "...", "requestedSize": "1536x1024" }` | 生成一张 AI 风格成片 |
+| `POST /api/generate` | multipart，`original`、`reference`、`recipe`、`adjust` 和可选尺寸、预设、精修方向 | `{ "image": "data:image/…", "model": "...", "requestedSize": "1536x1024" }` | 生成一张 AI 风格成片 |
 
 成功和错误 JSON 都带 `Cache-Control: private, no-store`。写接口要求浏览器 `Origin` 与站点同源。站点反向代理到独立 API 时，用 `LUMA_PUBLIC_ORIGIN` 配置网关公开 origin，如 `https://example.test`，无尾斜杠。代理保留原始 Origin、Content-Type、请求体。浏览器继续走相对路径，不暴露 Provider 密钥。现有 POST 接口不支持浏览器跨域调用，源站回退和反代都走同一路径。
 
@@ -22,11 +22,14 @@
 | `recipe` | 必填，服务端可识别的滤镜 ID。内置配方和当前自适应配方 ID 有效 |
 | `adjust` | 必填，JSON 文本字段。例如 `{"strength":60,"exposure":0,"temp":0}` |
 | `preset` | 可选，`standard` 或 `high`。API 默认 standard，当前工作台默认 high 并显式传入 |
+| `finish` | 可选，`natural` 或 `expressive`，缺省采用后者 |
+| `revision` | 可选，`separation` 强化局部层次，`fidelity` 优先保证结构和细节 |
 | `width`、`height` | 可选，正整数像素值。用于服务端规划目标比例。缺失或无效时使用 1536x1024 |
 
 - `strength` 取值 0–100，`exposure` 为 −1 至 1 EV，`temp` 为 −100 至 100。
 - multipart 总量上限为 10 MiB + 64 KiB。高规格请求的长边上限为 3840，像素预算约 829 万。实际尺寸由 Provider 返回，可能与 `requestedSize` 不同。显示时用浏览器解码的实际尺寸。
 - Provider 请求使用服务端预设生成模型与提示词。一张成片以 JPEG、PNG 或 WebP data URL 返回，格式取决于实际响应。当前为在 Sites 可同步调用，独立队列 Worker 异步接受已登记任务。Provider 调用超时上限 180 秒，平台或网络可提前中断。
+- 服务端根据配方和精修方向编译 brief，保留原照片作为编辑底图，LUT 图作为色彩方向。每次确认请求生成一张。页面在本机测量成片与原图、LUT 的差异，复核建议由用户主动确认生成。
 - 本地文件验证和云端编辑使用同一套配方 ID。自适应配方的动态效果主要由参考 JPEG 表达，后端据通用自适应配方构建提示词。
 
 ### 构图复核请求

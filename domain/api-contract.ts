@@ -1,5 +1,6 @@
 import type { analysisSchema, CloudNotes } from './cloud-notes';
 import type { Adjust } from './film';
+import type { Finish, FinishRevision } from './ai-finish';
 import type { GenerationPreset } from './generation-settings';
 
 export const apiPaths = {
@@ -20,6 +21,8 @@ export type GenerationInput = {
   recipe: string;
   adjust: Adjust;
   preset: GenerationPreset;
+  finish?: Finish;
+  revision?: FinishRevision;
   width: number;
   height: number;
 };

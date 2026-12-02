@@ -454,3 +454,12 @@
   .studies-photo-label a { display: inline-grid; min-width: 44px; min-height: 44px; place-items: center; }
   .studies-heading h1 { text-wrap: balance; }
 }
+
+.studies-revisions,.studies-revision-panel { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; }
+.studies-revisions { margin:14px 0 20px; }
+.studies-revisions strong { color:#c9d3e5; font-size:.87rem; margin-right:3px; }
+.studies-revisions button { min-height:42px; padding:8px 12px; border:1px solid #4d5665; border-radius:8px; color:#e2e8f1; }
+.studies-revisions button[aria-pressed=true] { border-color:#9bb2e7; background:#93a9df25; }
+.studies-revision-panel { padding:8px 12px 10px; border-top:1px solid #ffffff16; }
+.studies-revision-panel p { color:#bbc6d9; font-size:.84rem; margin:0; }
+.studies-revision-panel .studies-switch button { min-height:40px; }
