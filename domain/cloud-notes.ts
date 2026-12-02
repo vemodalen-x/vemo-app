@@ -2,6 +2,13 @@ export const analysisSchema = 1;
 export const cloudModel = 'gpt-5.6-sol';
 export const cloudLimit = 300_000;
 
+export type PhotoStudy = {
+  takeaway: string;
+  camera: string;
+  color: string;
+  exercise: string;
+};
+
 export type CloudNotes = {
   scene: string;
   subject: string;
@@ -10,6 +17,7 @@ export type CloudNotes = {
   composition: string;
   tags: string[];
   preferred: string[];
+  study?: PhotoStudy;
 };
 export function parseCloudNotes(value: unknown): CloudNotes | null {
   if(!value||typeof value!=='object')return null;
@@ -17,6 +25,11 @@ export function parseCloudNotes(value: unknown): CloudNotes | null {
   const fields=['scene','subject','lighting','style','composition'] as const;
   if(!fields.every(name=>typeof raw[name]==='string'&&raw[name].trim().length>0))return null;
   const words=(rows:unknown,limit:number)=>Array.isArray(rows)?[...new Set(rows.filter((x):x is string=>typeof x==='string').map(x=>x.trim().slice(0,36)).filter(Boolean))].slice(0,limit):[];
+  const studyFields = ['takeaway','camera','color','exercise'] as const;
+  const draft = raw.study as Record<string, unknown> | undefined;
+  const study = draft && studyFields.every(name=>typeof draft[name]==='string' && (draft[name] as string).trim())
+    ? Object.fromEntries(studyFields.map(name=>[name,(draft[name] as string).trim().slice(0,220)])) as PhotoStudy
+    : undefined;
   return {...Object.fromEntries(fields.map(name=>[name,(raw[name] as string).trim().slice(0,155)])),
-    tags:words(raw.tags,8),preferred:words(raw.preferred,3)} as CloudNotes;
+    tags:words(raw.tags,8),preferred:words(raw.preferred,3),...(study ? {study} : {})} as CloudNotes;
 }

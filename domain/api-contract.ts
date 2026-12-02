@@ -28,7 +28,7 @@ export type GenerationInput = {
 };
 
 export type GenerationResult = { image: string; model: string; requestedSize: string };
-export type VisionInput = { image: string; candidates?: string[]; consent: true };
+export type VisionInput = { image: string; candidates?: string[]; purpose?: 'study'; consent: true };
 export type VisionResult = { schema: typeof analysisSchema; model: string; notes: CloudNotes };
 
 export type GenerationJobKey = { id: string; token: string };

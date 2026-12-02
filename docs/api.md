@@ -8,7 +8,7 @@
 |---|---|---|---|
 | `GET /api/status` | 无 | `{ "ready": false, "requiresSignIn": false }` | 判断 AI 成片是否配置。确认密钥、D1 和 R2 已绑定。不会向 Provider 探测 |
 | `GET /api/copilot/config` | 无 | `{ "cloud": false, "model": null }` | 判断构图云端复核是否开启 |
-| `POST /api/copilot/vision` | JSON，交给 Provider 的 JPEG data URL、候选 ID 数组和 `consent: true` | `{ "notes": {...}, "model": "...", "schema": 1 }` | 可选的高层场景、主体、光线和构图复核 |
+| `POST /api/copilot/vision` | JSON，交给 Provider 的 JPEG data URL、可选候选 ID 数组、可选 `purpose: "study"` 和 `consent: true` | `{ "notes": {...}, "model": "...", "schema": 1 }` | 可选的构图复核或单张摄影解析 |
 | `POST /api/generate` | multipart，`original`、`reference`、`recipe`、`adjust` 和可选尺寸、预设、精修方向 | `{ "image": "data:image/…", "model": "...", "requestedSize": "1536x1024" }` | 生成一张 AI 风格成片 |
 
 成功和错误 JSON 都带 `Cache-Control: private, no-store`。写接口要求浏览器 `Origin` 与站点同源。站点反向代理到独立 API 时，用 `LUMA_PUBLIC_ORIGIN` 配置网关公开 origin，如 `https://example.test`，无尾斜杠。代理保留原始 Origin、Content-Type、请求体。浏览器继续走相对路径，不暴露 Provider 密钥。现有 POST 接口不支持浏览器跨域调用，源站回退和反代都走同一路径。
@@ -43,6 +43,10 @@
 ```
 
 `image` 最多 300,000 个字符，服务端读取上限为 304,096 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。配额与成片共享 D1 帐本，测试站默认每日 80 单位、每网络每日 12 单位、最多四个并发。
+
+### 灵感库单张摄影解析
+
+在同一个接口传 `purpose: "study"` 和 `consent: true`，提交最长边不超过 512 像素的单张 JPEG。前端只在用户明确确认后发起。该模式不接受构图候选，`notes.preferred` 为空。响应须包含 `notes.study`，包括 `takeaway`（画面看点）、`camera`（机位与透视线索）、`color`（光色关系）和 `exercise`（复拍建议）。上游超时 24 秒，共用原有预算与 Origin 检查。浏览器按内容哈希缓存结构化结果。本地图像抽样生成色板与近似覆盖率。机位和光向描述依据可见线索并包含不确定性。
 
 ### 失败与回退
 

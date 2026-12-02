@@ -19,7 +19,6 @@ import type {InspirationMatch,InspirationBoard} from './luts/inspiration';
 import {checkPhotoFile,photoFileTypes,readImage} from './photo-file';
 import defaultInspiration from './luts/inspiration-defaults.json';
 import {listBoards} from './luts/inspiration-store';
-import {InspirationLibrary} from './inspiration-library';
 import {RecommendationNotes} from './luts/recommendation-notes';
 import {sampleToneIndex,ToneLibrary,type ToneSelection} from './tone-library';
 import {isToneId} from './luts/tones';
@@ -40,6 +39,7 @@ import {defaultGenerationPreset,generationPresets,generationSize,maxGenerationIn
 type DemoSelection={look:Recipe;sample:LookExample};
 const CompositionPanel=lazy(()=>import('./copilot/CompositionPanel'));
 const LibraryPanel=lazy(()=>import('./copilot/LibraryPanel'));
+const InspirationLibrary=lazy(()=>import('./inspiration-library').then(module=>({default:module.InspirationLibrary})));
 type Photo={original:File|string;canvas:HTMLCanvasElement;small:HTMLCanvasElement;file:string;width:number;height:number;sample:boolean;sourceOnly:boolean;sceneId?:string;demo?:DemoSelection};
 type Dialog='help'|'generation'|'inspiration'|'look-study'|'camera'|'composition'|'copilot-settings'|'capture-reference'|'projects'|null;
 type Pair='original-lut'|'original-ai'|'lut-ai';
@@ -95,6 +95,9 @@ export default function Studio(){
  const [dialog,setDialog]=useState<Dialog>(null),[busy,setBusy]=useState(false),[ready,setReady]=useState<boolean|null>(null),[output,setOutput]=useState<AIResult|null>(null),[notice,setNotice]=useState(''),[jobError,setJobError]=useState(''),[loading,setLoading]=useState(false);
  const [shotPlan,setShotPlan]=useState<Plan|null>(null);
  const [shotAccepted,setShotAccepted]=useState(false);
+ useEffect(()=>{
+   if(new URLSearchParams(window.location.search).get('view')==='inspiration')setDialog('inspiration');
+ },[]);
  const copilot=useCopilot(personal,dialog==='inspiration'||dialog==='composition'||dialog==='camera',dialog==='camera');
  const [exporting,setExporting]=useState(false);
  const exportLock=useRef(false);
@@ -341,26 +344,36 @@ export default function Studio(){
    finally{exportLock.current=false;setExporting(false);}
  };
  const inputChanged=(e:ChangeEvent<HTMLInputElement>)=>{const f=e.target.files?.[0];e.target.value='';if(f)load(f);};
- const changeReference=async (event:ChangeEvent<HTMLInputElement>)=>{
-   const file=event.target.files?.[0];
-   event.target.value='';
-   if(!file)return;
+ const useReferenceImage=async(src:File|string,name:string,fromLibrary=false)=>{
    const revision=++referenceRevision.current;
    setReadingReference(true);
-   let url='';
+   let objectUrl='';
    try{
-     checkPhotoFile(file);
-     url=URL.createObjectURL(file);
-     const image=await readImage(url);
-     if(revision!==referenceRevision.current)return;
+     if(typeof src!=='string'){
+       checkPhotoFile(src);
+       objectUrl=URL.createObjectURL(src);
+     }
+     const image=await readImage(typeof src==='string'?src:objectUrl);
+     if(revision!==referenceRevision.current)return false;
      const canvas=canvasOf(image,image.naturalWidth,image.naturalHeight,320);
      manualLook.current=false;
-     setReference({canvas,thumbnail:canvas.toDataURL('image/jpeg',.82),name:file.name});
-   }catch(error){if(revision===referenceRevision.current)say((error as Error).message);}
-   finally{
-     if(url)URL.revokeObjectURL(url);
+     setReference({canvas,thumbnail:canvas.toDataURL('image/jpeg',.82),name});
+     if(fromLibrary){
+       setMode('auto');setPinned(null);setDialog(null);go('studio');say('已选择这张作品作为追色参考');
+     }
+     return true;
+   }catch(error){
+     if(revision===referenceRevision.current&&!fromLibrary)say((error as Error).message);
+     return false;
+   }finally{
+     if(objectUrl)URL.revokeObjectURL(objectUrl);
      if(revision===referenceRevision.current)setReadingReference(false);
    }
+ };
+ const changeReference=(event:ChangeEvent<HTMLInputElement>)=>{
+   const file=event.target.files?.[0];
+   event.target.value='';
+   if(file)void useReferenceImage(file,file.name);
  };
  const removeReference=()=>{
    referenceRevision.current++;
@@ -620,13 +633,19 @@ export default function Studio(){
       onApply={strength=>{pick(studyLook,strength);setDialog(null);}}
       onUseExample={strength=>useExample(studyLook,studySample,strength)}/>}
   {dialog==='inspiration'&&<Modal name="灵感库" close={()=>setDialog(null)} wide>
-    <InspirationLibrary personal={personal??[]} defaults={defaultInspiration}
+    <CopilotBoundary><Suspense fallback={<p role="status">正在打开灵感库…</p>}><InspirationLibrary personal={personal??[]} defaults={defaultInspiration}
+      cloudAllowed={copilot.cloudAllowed} cloudEnabled={copilot.flags.cloud}
+      onTrace={(src,name)=>useReferenceImage(src,name,true)}
+      onPhotoNotes={(hash,notes)=>{
+        const entry=copilot.references.find(item=>item.hash===hash);
+        if(entry)copilot.applyNotes(entry,notes);
+      }}
       intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.references} themes={copilot.availableThemes} working={copilot.working}
         preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onShoot={copilot.flags.capture?value=>{copilot.chooseCapture(value);setDialog('camera');}:undefined} onNotes={copilot.applyNotes}
         onFeedback={copilot.refreshFeedback} onThemeChange={copilot.refreshThemes} cloudAllowed={copilot.cloudAllowed}/></Suspense></CopilotBoundary>:undefined}
       onSave={board=>{setPersonal(previous=>[...(previous??[]).filter(item=>item.id!==board.id),board]);automatic();}}
       onDelete={id=>{setPersonal(previous=>(previous??[]).filter(item=>item.id!==id));if(pinned===id)setPinned(null);}}
-      onSelect={chooseBoard}/>
+      onSelect={chooseBoard}/></Suspense></CopilotBoundary>
   </Modal>}
   {dialog==='composition'&&photo&&copilot.flags.composition&&<Modal name="AI 自动构图" close={()=>setDialog(null)} wide>
     <CopilotBoundary><Suspense fallback={<p role="status">正在打开构图工具…</p>}><CompositionPanel source={photo.small} preview={baseUrl} original={photo.original}

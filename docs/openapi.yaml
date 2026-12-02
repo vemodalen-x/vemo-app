@@ -44,8 +44,8 @@ paths:
   /api/copilot/vision:
     post:
       operationId: requestVision
-      summary: Request an explicitly authorized review of known crop options
-      description: Maximum JSON payload is 304096 bytes. Provider timeout is 14 seconds.
+      summary: Analyze one explicitly authorized photo or review known crop options
+      description: Maximum JSON payload is 304096 bytes. Provider timeout is 14 seconds for crop review and 24 seconds for study.
       parameters:
         - $ref: "#/components/parameters/SameOrigin"
       requestBody:
@@ -67,6 +67,9 @@ paths:
                   items:
                     type: string
                     pattern: '^[a-z0-9:-]{1,30}$'
+                purpose:
+                  const: study
+                  description: Return detailed single-photo study notes and ignore crop candidates.
                 consent:
                   const: true
       responses:
@@ -276,6 +279,19 @@ components:
           type: array
           maxItems: 3
           items: {type: string, minLength: 1, maxLength: 30}
+        study: {$ref: "#/components/schemas/PhotoStudy"}
+    PhotoStudy:
+      type: object
+      required: [takeaway, camera, color, exercise]
+      properties:
+        takeaway: {$ref: "#/components/schemas/StudyNote"}
+        camera: {$ref: "#/components/schemas/StudyNote"}
+        color: {$ref: "#/components/schemas/StudyNote"}
+        exercise: {$ref: "#/components/schemas/StudyNote"}
+    StudyNote:
+      type: string
+      minLength: 1
+      maxLength: 220
     ShortNote:
       type: string
       minLength: 1

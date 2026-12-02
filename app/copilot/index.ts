@@ -48,7 +48,8 @@ export const loadPreference=():Promise<Preference>=>readCopilot<Preference>(pref
 export const loadCaptureSettings=()=>readCopilot<CaptureSettings>(captureKey).then(result=>result??{strategy:'balanced'} as CaptureSettings).catch(()=>({strategy:'balanced'} as CaptureSettings));
 export const saveCaptureSettings=(settings:CaptureSettings)=>saveCopilot(captureKey,settings).catch(()=>{});
 export const readCloudNote=(hash:string)=>readCopilot<CloudNotes>(key(cloudModel,hash)).catch(()=>undefined);
-export const saveCloudNote=(hash:string,notes:CloudNotes)=>saveCopilot(key(cloudModel,hash),notes).catch(()=>{});
+export const saveCloudNote=(hash:string,notes:CloudNotes)=>updateCopilot<CloudNotes>(key(cloudModel,hash),current=>
+  current?.study&&!notes.study?current:notes).catch(()=>{});
 
 const recent=new Map<string,number>();
 export function recordFeedback(action:'favorite'|'reference'|'crop'|'export',key:string,tags:string[]=[]){
