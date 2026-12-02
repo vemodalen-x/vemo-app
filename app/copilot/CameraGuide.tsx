@@ -4,9 +4,9 @@ import {useEffect,useMemo,useRef,useState,type RefObject} from 'react';
 import {createPortal} from 'react-dom';
 import {recipes} from '../film';
 import {sceneChange,type PhotoFeatures} from './features';
-import {isFramingCompatible,closestFramingReferences,framingCue,isDefaultReference,mirrorFramingFeatures,targetForReference} from './framing';
+import {isFramingCompatible,closestFramingReferences,framingCue,isCompositionReference,isDefaultReference,isRealReference,mirrorFramingFeatures,targetForReference} from './framing';
 import {createAnalyzer,createSampler} from './local-client';
-import {framingAdvice,recommendPlans,type Plan,type Preference,type ReferenceEntry,type Strategy,type Theme} from './recommend';
+import {recommendPlans,type Plan,type Preference,type ReferenceEntry,type Strategy,type Theme} from './recommend';
 import type {CaptureSettings} from './index';
 import './copilot.css';
 
@@ -79,31 +79,32 @@ export default function CameraGuide({video,screen,active,paused,mirrored,practic
     const ids=theme&&new Set(theme.members);
     const group=ids?entries.filter(item=>ids.has(item.id))
       :selection.theme?.startsWith('board:')?entries.filter(item=>'board:'+item.boardId===selection.theme):entries;
-    return {group,defaults:entries.filter(isDefaultReference)};
+    const defaults=entries.filter(isRealReference);
+    return {group,defaults:defaults.length?defaults:entries.filter(isDefaultReference)};
   },[themes,entries,selection.theme]);
   const features=useMemo(()=>practice?.features??(frame&&mirrored?mirrorFramingFeatures(frame):frame),[practice,frame,mirrored]);
   const ranked=useMemo(()=>{
     if(!features)return [];
-    const eligible=scoped.group.filter(item=>item.id!==practice?.id).slice(0,100);
+    const eligible=scoped.group.filter(item=>item.hash!==practice?.hash&&isCompositionReference(item)).slice(0,100);
     const matches=closestFramingReferences(features,eligible,selection.strategy,preference);
-    return matches.length?matches:closestFramingReferences(features,scoped.defaults.filter(item=>item.id!==practice?.id),selection.strategy,preference);
-  },[features,scoped,selection.strategy,preference,practice?.id]);
+    return matches.length?matches:closestFramingReferences(features,scoped.defaults.filter(item=>item.hash!==practice?.hash),selection.strategy,preference);
+  },[features,scoped,selection.strategy,preference,practice?.hash]);
   const automatic=ranked.find(item=>item.entry.id===autoId&&item.fit>=(ranked[0]?.fit??0)-.055)??ranked[0];
   useEffect(()=>{if(automatic)setAutoId(automatic.entry.id);},[automatic]);
   const reference=fixed??automatic?.entry;
   const target=fixed?targetForReference(fixed,selection.anchor):automatic?.target;
   const compatible=!!(features&&reference&&target&&isFramingCompatible(features,reference,target));
-  const key=[reference?.id,target?.kind,target?.anchor.x,target?.anchor.y].join(':');
-  const cue=features&&target&&compatible?framingCue(features,target,held.current.key===key&&held.current.aligned):null;
+  const key=[reference?.id,target?.kind,target?.anchor.x,target?.anchor.y,target?.area,target?.manual].join(':');
+  const cue=useMemo(()=>features&&target&&compatible?framingCue(features,target,held.current.key===key&&held.current.aligned):null,[features,key,compatible]);
   useEffect(()=>{held.current={key,aligned:cue?.aligned??false};},[key,cue?.aligned]);
 
   const current=useMemo(()=>{
-    if(!features||!reference||!compatible||features.composition.confidence<.16)return undefined;
+    if(!features||!reference||!compatible||!cue||['unclear','line-missing'].includes(cue.code))return undefined;
     const plan=recommendPlans(features,[reference],selection.strategy,preference,undefined,true,selection.anchor)[0];
     if(!plan)return undefined;
     const alternatives=ranked.map(item=>item.entry).filter(item=>item.id!==reference.id&&item.boardId!==reference.boardId&&item.hash!==reference.hash).slice(0,2);
     return {...plan,advice:cue?.text??plan.advice,referenceReason:fixed?'使用已锁定的参考':'画幅与构图结构相近',alternatives};
-  },[features,reference,compatible,selection.strategy,selection.anchor,preference,ranked,fixed,cue?.text]);
+  },[features,reference,compatible,selection.strategy,selection.anchor,preference,ranked,fixed,cue]);
   useEffect(()=>{onGuide(active&&!practice?current:undefined);return()=>onGuide(undefined);},[active,practice,current,onGuide]);
 
   const message=paused?'拍照完成后继续分析。'
@@ -112,7 +113,7 @@ export default function CameraGuide({video,screen,active,paused,mirrored,practic
     :!features?'稳定取景后会出现构图提示。'
     :reference&&target&&!compatible?'参考和现场的画幅差异较大，可对照示例里的留白。'
     :reference&&!target?'这张参考的重心不明确，可在灵感库标记参考重心。'
-    :cue?.text??framingAdvice(features);
+    :cue?.text??'没有找到足够相近的参考，可用网格观察画面比例。';
 
   return <section className="camera-copilot" aria-label={practice?'样片构图练习':'取景构图建议'}>
     {guides&&active&&screen.current&&createPortal(<div className="camera-guides" aria-hidden="true">
@@ -126,7 +127,7 @@ export default function CameraGuide({video,screen,active,paused,mirrored,practic
     <div className="framing-instruction"><span className={cue?.aligned?'is-aligned':''}>{practice?'样片练习':fixed?'已锁定参考':reference?'结构匹配':'构图辅助'}</span>
       <p className="copilot-live-tip" role="status">{message}</p>
     </div>
-    {reference&&<div className="copilot-evidence"><img src={reference.thumbnail} alt="取景参考"/><div><strong>{reference.boardName}</strong><p>{target?.kind==='line'?'借用横线在画面中的高度':target?.manual?'借用你标记的重心位置':target?'借用重心位置与留白':'作为目视参考'}</p></div></div>}
+    {reference&&<div className="copilot-evidence"><img src={reference.thumbnail} alt="取景参考"/><div><strong>{reference.name}</strong><p>{target?.kind==='line'?'借用横线在画面中的高度':target?.manual?'借用你标记的重心位置':target?'借用重心位置与留白':'作为目视参考'}</p>{reference.sourceUrl&&<a href={reference.sourceUrl} target="_blank" rel="noreferrer">{reference.author?'作品来源 · '+reference.author:'作品来源'}</a>}</div></div>}
     <div className="inspiration-controls">
       <button type="button" aria-pressed={guides} onClick={()=>setGuides(!guides)}>{guides?'隐藏辅助线':'显示辅助线'}</button>
       {reference&&<button type="button" aria-pressed={!!fixed} onClick={()=>onSelection({...selection,reference:fixed?undefined:reference.id,anchor:undefined})}>{fixed?'解除参考锁定':'锁定这张参考'}</button>}

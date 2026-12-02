@@ -25,8 +25,8 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
   useEffect(()=>{
     if(!relevant)return;
     let active=true;
-    void Promise.all([import('./default-index.json'),import('./index')]).then(async ([refs,store])=>{
-      const defaults=refs.default as ReferenceEntry[];
+    void Promise.all([import('./real-reference-index.json'),import('./default-index.json'),import('./index')]).then(async ([real,legacy,store])=>{
+      const defaults=[...(real.default as ReferenceEntry[]),...(legacy.default as ReferenceEntry[])];
       const [settings,values,overrides]=await Promise.all([store.loadCaptureSettings(),store.loadPreference(),store.loadThemeEdits()]);
       if(!active)return;
       setInitial(defaults);setCapture(settings);setPreference(values);setEdits(overrides);
@@ -59,7 +59,8 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
     const boardIds=new Set((boards??[]).map(board=>board.id));
     return personal.filter(entry=>boardIds.has(entry.boardId));
   },[boards,personal]);
-  const libraryReferences=own.length?own:initialReferences;
+  const real=useMemo(()=>initialReferences.filter(entry=>entry.boardId.startsWith('default-real-')),[initialReferences]);
+  const libraryReferences=own.length?own:real;
   const references=useMemo(()=>{
     const personalHashes=new Set(own.map(entry=>entry.hash));
     return [...own,...initialReferences.filter(entry=>!personalHashes.has(entry.hash))];
@@ -74,15 +75,14 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
     return()=>abort.abort();
   },[relevant,libraryReferences,edits,camera]);
   const availableThemes=useMemo(()=>{
-    if(themes.length&&!own.length&&!capture.theme?.startsWith('board:'))return themes;
     const fallback=new Map<string,Theme>();
-    for(const entry of themes.length?initialReferences:references){
+    for(const entry of themes.length?real:references){
       const id='board:'+entry.boardId;
-      const theme=fallback.get(id)??{id,name:entry.boardName,kind:'光色',members:[]};
+      const theme:Theme=fallback.get(id)??{id,name:entry.name,kind:entry.author?'构图':'光色',members:[]};
       theme.members.push(entry.id);fallback.set(id,theme);
     }
     return [...themes,...fallback.values()];
-  },[references,themes,own.length,initialReferences,capture.theme]);
+  },[references,themes,real]);
   const updateFlags=(value:CopilotFlags)=>{setFlags(value);saveFlags(value);};
   const chooseCapture=useCallback((value:CaptureSettings)=>{setCapture(value);void import('./index').then(store=>store.saveCaptureSettings(value)).catch(()=>{});},[]);
   const refreshFeedback=useCallback(()=>{void import('./index').then(store=>store.loadPreference()).then(setPreference).catch(()=>{});},[]);

@@ -1,11 +1,12 @@
 export {analysisSchema, cloudLimit, cloudModel, parseCloudNotes, type CloudNotes} from '../../domain/cloud-notes';
-export const localModel = 'saliency-grid-v1';
+export const localModel = 'saliency-grid-v2';
 export type CropBox = {x: number; y: number; w: number; h: number};
 export type FramePixels = {width: number; height: number; data: Uint8ClampedArray};
 export type PhotoFeatures = {
   aspect: number;
   composition: {
     focus: CropBox; confidence: number; horizontal: number; symmetry: number;
+    horizontalSupport?: number; edgeLayout?: number[]; verticality?: number;
     space: [number,number,number,number]; tags: string[];
   };
   color: {palette: string[]; histogram: number[]; mean: number; contrast: number; warmth: number; saturation: number};
@@ -46,17 +47,24 @@ export function analyzePixels({width,height,data}: FramePixels): PhotoFeatures {
     signature[cell]+=l;samples[cell]++;
   }
   const rows=new Float32Array(height), columns=new Float32Array(width);
-  const rowEdges=new Float32Array(height);
-  let edges=0, horizontalEdges=0, mirroredGap=0, weightedX=0, weightedY=0;
+  const lineBands=8;
+  const rowBands=new Float32Array(height*lineBands);
+  const edgeTiles=new Float32Array(9);
+  let edges=0, mirroredGap=0, weightedX=0, weightedY=0, verticalWeight=0,verticalDifference=0;
   for(let y=1;y<height;y++)for(let x=1;x<width;x++){
     const i=y*width+x;
     const dx=Math.abs(luminance[i]-luminance[i-1]);
-    const dy=Math.abs(luminance[i]-luminance[i-width]);
+    const transition=luminance[i]-luminance[i-width];
+    const dy=Math.abs(transition);
+    verticalDifference+=dy;
     const intensity=Math.max(0,dx+dy-.055);
     const center=1-.45*Math.hypot(x/width-.5,y/height-.5);
     const weight=intensity*intensity*center;
-    rows[y]+=weight;columns[x]+=weight;rowEdges[y]+=dy;
-    edges+=weight;horizontalEdges+=dy;
+    rows[y]+=weight;columns[x]+=weight;
+    rowBands[y*lineBands+Math.floor(x*lineBands/width)]+=transition;
+    edgeTiles[Math.floor(y*3/height)*3+Math.floor(x*3/width)]+=weight;
+    edges+=weight;
+    if(dx+dy>0)verticalWeight+=weight*dx/(dx+dy);
     weightedX+=x/width*weight;weightedY+=y/height*weight;
     mirroredGap+=Math.abs(luminance[i]-luminance[y*width+(width-1-x)]);
   }
@@ -68,9 +76,26 @@ export function analyzePixels({width,height,data}: FramePixels): PhotoFeatures {
   const bottom=mass?clamp((weightedQuantile(rows,.85)+1)/height):.8;
   const confidence=clamp(edges/count*56)*(1-.6*Math.max(right-left,bottom-top));
   const symmetry=clamp(1-mirroredGap/count*4);
-  const strongest=rowEdges.reduce((best,n,i)=>n>rowEdges[best]?i:best,0);
-  const horizontal=horizontalEdges>0&&strongest/height>.18&&strongest/height<.82&&rowEdges[strongest]>horizontalEdges/height*2.8
-    ? strongest/height : -1;
+  // Require a signed transition across the frame, not simply a bright local edge.
+  let horizontal=-1,horizontalSupport=0,bestLine=0;
+  const backgroundEdge=verticalDifference/Math.max(count,1);
+  for(let y=Math.max(2,Math.ceil(height*.23));y<Math.min(height-2,Math.floor(height*.77));y++){
+    let positive=0,negative=0,brighter=0,darker=0;
+    const bandWidth=width/lineBands;
+    for(let band=0;band<lineBands;band++){
+      const k=y*lineBands+band;
+      const transition=(rowBands[k-lineBands]+rowBands[k]+rowBands[k+lineBands])/bandWidth;
+      if(transition>.038){positive++;brighter+=Math.min(.22,transition);}
+      if(transition<-.038){negative++;darker+=Math.min(.22,-transition);}
+    }
+    const support=Math.max(positive,negative);
+    const magnitude=positive>=negative?brighter:darker;
+    const score=support*magnitude;
+    if(support>=7&&magnitude/lineBands>=Math.max(.044,backgroundEdge*3.2)&&score>bestLine){bestLine=score;horizontal=y/height;horizontalSupport=support/lineBands;}
+  }
+  const verticality=mass?verticalWeight/edges:.5;
+  if(verticality>.44){horizontal=-1;horizontalSupport=0;}
+  const edgeLayout=Array.from(edgeTiles,value=>mass?value/edges:0);
   const mean=total/count, contrast=Math.sqrt(Math.max(0,squares/count-mean*mean)), warmth=temperature/count;
   const colorPalette=Array.from(palette.keys()).sort((a,b)=>palette[b]-palette[a]).slice(0,5)
     .filter(key=>palette[key]>0).map(key=>'#'+[key>>6,(key>>3)&7,key&7].map(n=>(n*32+16).toString(16).padStart(2,'0')).join(''));
@@ -83,7 +108,7 @@ export function analyzePixels({width,height,data}: FramePixels): PhotoFeatures {
     warmth>.05?'暖色':warmth<-.048?'冷色':'中性'];
   // These are visual cues. Object and scene names are added only by an opt-in provider analysis.
   const semantic=[green/count>.15?'绿色区域':'',cool/count>.15?'上部冷色':'',bright/count>.18?'大面积亮部':''].filter(Boolean);
-  return {aspect:width/height,composition:{focus:{x:left,y:top,w:right-left,h:bottom-top},confidence,horizontal,symmetry,space,tags},
+  return {aspect:width/height,composition:{focus:{x:left,y:top,w:right-left,h:bottom-top},confidence,horizontal,horizontalSupport,edgeLayout,verticality,symmetry,space,tags},
     color:{palette:colorPalette,histogram:histogram.map(n=>n/count),mean,contrast,warmth,saturation:saturation/count},
     style,semantic,sceneSignature:Array.from(signature,(n,i)=>n/Math.max(1,samples[i]))};
 }

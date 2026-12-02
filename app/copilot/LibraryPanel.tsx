@@ -5,7 +5,7 @@ import {editTheme,loadThemeEdits,recordFeedback,saveCloudNote,type CaptureSettin
 import {readImage} from '../photo-file';
 import {canvasOf} from '../pixels';
 import {requestCloudNotes} from './cloud-client';
-import {isDefaultReference,targetForReference,type Anchor} from './framing';
+import {isCompositionReference,isDefaultReference,rankFramingReferences,targetForReference,type Anchor} from './framing';
 import type {CloudNotes} from './features';
 import './copilot.css';
 
@@ -28,7 +28,13 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
   const theme=themes.find(item=>item.id===selected)??themes[0];
   const visible=useMemo(()=>theme?entries.filter(item=>theme.members.includes(item.id)):[],[entries,theme]);
   const photo=visible.find(entry=>entry.id===photoId)??visible[0];
-  const listed=useMemo(()=>query&&photo?rankReferences(photo.features,entries.filter(item=>item.id!==photo.id),capture.strategy,preference,photo.cloud).slice(0,6).map(result=>result.entry):visible,[query,photo,entries,capture.strategy,preference,visible]);
+  const listed=useMemo(()=>{
+    if(!query||!photo)return visible;
+    const candidates=entries.filter(item=>item.hash!==photo.hash&&isCompositionReference(item));
+    const ranked=theme?.kind==='构图'?rankFramingReferences(photo.features,candidates,capture.strategy,preference)
+      :rankReferences(photo.features,candidates,capture.strategy,preference,photo.cloud);
+    return ranked.slice(0,6).map(result=>result.entry);
+  },[query,photo,entries,capture.strategy,preference,visible,theme?.kind]);
   const source=photo?.preview??photo?.thumbnail;
   const anchor=marked?.id===photo?.id?marked?.anchor:photo?.id===capture.reference?capture.anchor:undefined;
   const aim=photo&&targetForReference(photo,anchor);
@@ -83,6 +89,8 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
       </div>
       <div className="copilot-detail">
       <p><strong>{photo.name}</strong> · {photo.boardName}</p>
+      {photo.sourceUrl&&<p className="framing-photo-credit"><a href={photo.sourceUrl} target="_blank" rel="noreferrer">{photo.author?'作品来源 · '+photo.author:'作品来源'}</a>
+        {photo.license&&<> · <a href={photo.license==='CC0 1.0'?'https://creativecommons.org/publicdomain/zero/1.0/':'https://creativecommons.org/licenses/by-sa/4.0/'} target="_blank" rel="noreferrer">{photo.license}</a> · 缩放</>}</p>}
       <p>{photo.features.composition.tags.slice(0,3).join(' · ')} · {photo.features.style.join(' · ')}</p>
       <div className="copilot-palette" aria-label="参考色板">{photo.features.color.palette.map(color=><i key={color} style={{background:color}}/>)}</div>
       <p>{aim?.manual?'构图目标采用你标记的重心。':aim?.kind==='line'?'可借用横线在画面中的位置。':aim?'可借用画面的重心和留白。':'选一个重心位置，即可为这张图建立取景目标。'}</p>
@@ -96,13 +104,13 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
           if(capture.reference===photo.id)onCapture({...capture,anchor:undefined});
         }}>恢复自动重心</button>}
         {!isDefaultReference(photo)&&<button className="secondary" type="button" disabled={!!preference['favorite:'+photo.id]} onClick={()=>void recordFeedback('favorite',photo.id,photo.features.style).then(onFeedback)}>{preference['favorite:'+photo.id]?'已收藏':'收藏作品'}</button>}
-        <button className="secondary" type="button" aria-pressed={query} onClick={()=>setQuery(!query)}>{query?'返回主题':'找相似作品'}</button>
+        <button className="secondary" type="button" aria-pressed={query} onClick={()=>setQuery(!query)}>{query?'返回主题':theme?.kind==='构图'?'找构图相似的作品':'找相似作品'}</button>
       </div>
     </div></div>}
     <div className="copilot-reference-grid" aria-label={query?'相似作品':'主题照片'}>
       {listed.map(entry=><button className="secondary" type="button" key={entry.id} title={entry.name} aria-pressed={entry.id===photo?.id} onClick={()=>{setPhotoId(entry.id);setMarking(false);if(query){setSelected(themes.find(item=>item.members.includes(entry.id))?.id??theme.id);setQuery(false);}}}><img src={entry.thumbnail} alt={entry.name} loading="lazy" decoding="async"/></button>)}
     </div>
-    {query&&listed.length===0&&<p className="copilot-status">添加更多灵感图后可检索相似作品。</p>}
+    {query&&listed.length===0&&<p className="copilot-status">没有找到足够相似的作品。可切换主题或选择一张作品手动对照。</p>}
     <details className="copilot-cloud"><summary>编辑主题</summary>
       <div className="copilot-theme-bar"><label>新名称<input value={rename} placeholder={theme.name} maxLength={45} onChange={event=>setRename(event.target.value)}/></label>
         <button className="secondary" type="button" disabled={!rename.trim()} onClick={()=>void changeTheme({name:rename.trim()})}>保存名称</button></div>

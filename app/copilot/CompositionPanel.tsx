@@ -8,7 +8,7 @@ import {createAnalyzer,createSampler} from './local-client';
 import {readCloudNote,recordFeedback,saveCloudNote} from './index';
 import {recommendPlans,type Plan,type Preference,type ReferenceEntry,type Strategy} from './recommend';
 import {requestCloudNotes} from './cloud-client';
-import {isDefaultReference,type Anchor} from './framing';
+import {isCompositionReference,isDefaultReference,rankFramingReferences,type Anchor} from './framing';
 import {cropPhoto} from './crop';
 import './copilot.css';
 
@@ -37,7 +37,8 @@ export default function CompositionPanel({source,preview,original,name,reference
   const plans=useMemo(()=>{
     if(!features)return [];
     const fixed=references.find(entry=>entry.id===lockedReference);
-    return recommendPlans(features,fixed?[fixed]:references,strategy,preference,cloud??undefined,!!fixed,lockedAnchor);
+    const eligible=fixed?[fixed]:rankFramingReferences(features,references.filter(isCompositionReference),strategy,preference).slice(0,12).map(match=>match.entry);
+    return recommendPlans(features,eligible,strategy,preference,cloud??undefined,!!fixed,lockedAnchor);
   },[features,references,lockedReference,lockedAnchor,strategy,preference,cloud]);
   const chosen=plans.find(plan=>plan.id===selection)??plans[0];
 

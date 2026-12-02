@@ -39,6 +39,7 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
   const screen=useRef<HTMLDivElement>(null);
   const guide=useRef<Plan|undefined>(undefined);
   const updateGuide=useCallback((plan:Plan|undefined)=>{guide.current=plan;},[]);
+  const [practiceId,setPracticeId]=useState('');
   const [practicing,setPracticing]=useState(false);
   const [guiding,setGuiding]=useState(()=>Boolean(copilot?.selection.reference));
   const preview = useRef<HTMLCanvasElement>(null);
@@ -194,7 +195,8 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
   }
 
   const looks = choices.some(item => item.id === initial.recipe.id) ? choices : [initial.recipe, ...choices];
-  const sample=copilot?.entries.find(entry=>entry.boardId==='default-s2');
+  const samples=copilot?.entries.filter(entry=>entry.boardId.startsWith('default-real-'))??[];
+  const sample=samples.find(entry=>entry.id===practiceId)??samples[0];
   const practice=practicing?sample:undefined;
   return <div className="camera-preview">
     <div ref={screen} className="camera-screen" style={{'--camera-ratio': practice?.features.aspect??ratio} as React.CSSProperties}>
@@ -207,13 +209,18 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
         <canvas ref={preview} className="preview-canvas" role="img" aria-label="相机实时滤镜预览" hidden/>
         <canvas ref={fallback} className="preview-canvas" role="img" aria-label="相机实时滤镜预览" hidden/>
       </div>
-      {practice&&<img className="camera-practice-image" src={practice.thumbnail} alt="构图练习样片"/>}
+      {practice&&<img className="camera-practice-image" src={practice.preview??practice.thumbnail} alt={practice.name}/>}
       {status!=='live'&&!practice&&<div className="camera-start">
         <Camera size={32}/>
         <p>{status==='starting'?'等待相机连接…':'打开相机，实时查看滤镜效果'}</p>
         <button type="button" className="primary" disabled={status==='starting'} onClick={() => void start(facing)}>开启实时相机</button>
       </div>}
     </div>
+    {practice&&<div className="practice-controls">
+      <label>练习照片<select value={practice.id} onChange={event=>setPracticeId(event.target.value)}>{samples.map(entry=><option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+      <a href={practice.sourceUrl} target="_blank" rel="noreferrer">实拍来源 · {practice.author}</a>
+      {practice.license==='CC BY-SA 4.0'&&<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0 · 缩放</a>}
+    </div>}
     {error&&<p className="camera-error" role="alert">{error}</p>}
     {status==='live'&&<>
       <div className="camera-adjust">
@@ -233,10 +240,10 @@ export function CameraPreview({initial, choices, onCapture,copilot}: {
       </div>
       <p className="camera-caption">拍下的是原图，可在工作台继续调整。相机预览在本机处理。</p>
     </>}
-    {status==='idle'&&sample&&<button className="text-btn camera-fallback" type="button" onClick={()=>{setPracticing(!practicing);if(!practicing)setGuiding(true);}}>{practicing?'退出样片练习':'用样片练习构图'}</button>}
+    {status==='idle'&&sample&&<button className="text-btn camera-fallback" type="button" onClick={()=>{setPracticing(!practicing);if(!practicing)setGuiding(true);}}>{practicing?'退出实拍练习':'用真实照片练习构图'}</button>}
     {copilot&&(status==='live'||practice)&&<>
       {status==='live'&&<button className="text-btn camera-fallback" type="button" aria-expanded={guiding} onClick={()=>setGuiding(!guiding)}>{guiding?'收起构图辅助':'打开构图辅助'}</button>}
-      {(guiding||practice)&&<CopilotBoundary><Suspense fallback={null}><CameraGuide video={video} screen={screen} active={status==='live'||!!practice} paused={capturing} mirrored={mirrored} practice={practice}
+      {(guiding||practice)&&<CopilotBoundary><Suspense fallback={null}><CameraGuide key={practice?.id??'live'} video={video} screen={screen} active={status==='live'||!!practice} paused={capturing} mirrored={mirrored} practice={practice}
         entries={copilot.entries} themes={copilot.themes} preference={copilot.preference} selection={copilot.selection}
         onSelection={copilot.onSelection} onGuide={updateGuide} onLook={id=>{
           const chosen=looks.find(item=>item.id===id);

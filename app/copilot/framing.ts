@@ -9,16 +9,27 @@ export type FramingCue = {code:string;text:string;aligned:boolean};
 const center=(box:CropBox):Anchor=>({x:box.x+box.w/2,y:box.y+box.h/2});
 const clamp=(n:number,min=0,max=1)=>Math.min(max,Math.max(min,n));
 export const isDefaultReference=(entry:ReferenceEntry)=>entry.boardId.startsWith('default-');
+export const isRealReference=(entry:ReferenceEntry)=>entry.boardId.startsWith('default-real-');
+export const isCompositionReference=(entry:ReferenceEntry)=>isRealReference(entry)||!isDefaultReference(entry);
+
+function hasHorizontal(f:PhotoFeatures['composition']) {
+  return f.horizontal>=0&&(f.horizontalSupport===undefined||f.horizontalSupport>=.75);
+}
+
+function layoutGap(a:number[]|undefined,b:number[]|undefined){
+  if(a?.length!==9||b?.length!==9)return 0;
+  return a.reduce((total,n,index)=>total+Math.abs(n-b[index]),0)/2;
+}
 
 export function targetForReference(entry:ReferenceEntry, manual?:Anchor):FramingTarget|null {
   const f=entry.features.composition;
   if(manual&&[manual.x,manual.y].every(n=>Number.isFinite(n)&&n>=.12&&n<=.88)){
     return {anchor:manual,kind:'anchor',manual:true};
   }
-  if(f.horizontal>=.23&&f.horizontal<=.77&&f.focus.w>=.64){
+  if(hasHorizontal(f)&&f.horizontal>=.23&&f.horizontal<=.77&&(f.focus.w>=.64||(f.horizontalSupport??0)>=.875)){
     return {anchor:{x:.5,y:f.horizontal},horizontal:f.horizontal,kind:'line',manual:false};
   }
-  if(f.confidence<.17||f.focus.w*f.focus.h>.48)return null;
+  if(f.confidence<.17||f.focus.w*f.focus.h>.44)return null;
   return {anchor:center(f.focus),area:f.focus.w*f.focus.h,kind:'anchor',manual:false};
 }
 
@@ -32,15 +43,25 @@ export function rankFramingReferences(source:PhotoFeatures, entries:ReferenceEnt
   return entries.flatMap(entry=>{
     const target=targetForReference(entry);
     const gap=ratioGap(source,entry);
-    if(!target||gap>.56||current.confidence<.16)return [];
+    if(!target||gap>.56)return [];
     const line=target.kind==='line';
-    if(line&&current.horizontal<0)return [];
+    const other=entry.features.composition;
+    const hasMeasuredLayout=!!current.edgeLayout&&!!other.edgeLayout;
+    if(line&&!hasHorizontal(current))return [];
+    if(!line&&(current.confidence<.16||(hasMeasuredLayout&&current.focus.w*current.focus.h>.44)))return [];
+    // A distinct, dominant line is a much more useful explanation than loose focus similarity.
+    if(!line&&(current.horizontalSupport??0)>=.875&&(current.verticality??.5)<.36)return [];
     const position=line?Math.abs(current.horizontal-target.anchor.y):Math.abs(p.x-target.anchor.x)+.8*Math.abs(p.y-target.anchor.y);
     const area=current.focus.w*current.focus.h;
     const scale=target.area===undefined?0:Math.min(1,Math.abs(Math.log(Math.max(.012,area)/Math.max(.012,target.area)))/1.6);
     const symmetry=Math.abs(current.symmetry-entry.features.composition.symmetry);
-    const fit=1-.57*position-.23*scale-.12*gap-.08*symmetry;
-    if(fit<.66||(!line&&area>.56))return [];
+    const distribution=layoutGap(current.edgeLayout,other.edgeLayout);
+    const orientation=Math.abs((current.verticality??.5)-(other.verticality??.5));
+    const symmetryGap=Math.abs(current.symmetry-other.symmetry);
+    if(hasMeasuredLayout&&!line&&(distribution>.20||orientation>.14||symmetryGap>.24))return [];
+    const fit=line?1-.85*position-.12*gap-.15*distribution
+      :1-.57*position-.23*scale-.12*gap-.08*symmetry-.32*distribution-.24*orientation;
+    if(fit<(hasMeasuredLayout?(line?.75:.84):.66)||(!line&&area>.56))return [];
     const taste=!isDefaultReference(entry)&&strategy!=='explore'?
       preferenceBonus(preference,'reference:'+entry.id)*(strategy==='personal'?.08:.035):0;
     const explore=strategy==='explore'&&position>.085&&position<.29?.035:0;
@@ -65,23 +86,24 @@ export function closestFramingReferences(source:PhotoFeatures, entries:Reference
 }
 
 export function mirrorFramingFeatures(source:PhotoFeatures):PhotoFeatures {
-  const {focus,space}=source.composition;
+  const {focus,space,edgeLayout}=source.composition;
   return {...source,composition:{...source.composition,focus:{...focus,x:1-focus.x-focus.w},
-    space:[space[1],space[0],space[2],space[3]]}};
+    space:[space[1],space[0],space[2],space[3]],edgeLayout:edgeLayout?.map((_,i)=>edgeLayout[i+2-2*(i%3)])}};
 }
 
 export function framingCue(source:PhotoFeatures,target:FramingTarget,wasAligned=false):FramingCue {
   const f=source.composition;
   const make=(code:string,text:string,aligned=false)=>({code,text,aligned});
   const tolerance=wasAligned?.105:.077;
-  if(f.confidence<.16)return make('unclear','当前重心不明确。可用目标线自主对照。');
   if(target.kind==='line'){
-    if(f.horizontal<0)return make('line-missing','暂未识别出横线，请按参考线自主对照。');
+    if(f.horizontalSupport===undefined&&f.confidence<.16)return make('unclear','当前横线依据不足。可用参考线自主对照。');
+    if(!hasHorizontal(f))return make('line-missing','暂未识别出横线，请按参考线自主对照。');
     const gap=target.anchor.y-f.horizontal;
     return Math.abs(gap)<=tolerance
       ?make('aligned','横向线条已接近参考位置。',true)
       :make(gap>0?'line-down':'line-up',gap>0?'让画面中的横线往下，靠近参考线。':'让画面中的横线往上，靠近参考线。');
   }
+  if(f.confidence<.16||f.focus.w*f.focus.h>.44)return make('unclear','当前重心不明确。可用目标点自主对照。');
   if(Math.min(...f.space)<.048&&f.focus.w*f.focus.h>.09){
     return make('edge','先给画面边缘多留一点空间。');
   }
@@ -105,7 +127,7 @@ export function isFramingCompatible(source:PhotoFeatures,entry:ReferenceEntry,ta
 // Draft a same-aspect crop. Geometry stays within the source and the complete visual region.
 export function referenceCrop(source:PhotoFeatures,target:FramingTarget):CropBox|null{
   const f=source.composition;
-  if(f.confidence<.17||target.kind!=='anchor')return null;
+  if(f.confidence<.17||f.focus.w*f.focus.h>.44||target.kind!=='anchor')return null;
   const p=center(f.focus);
   const measure=(x:number,y:number)=>Math.hypot(x-target.anchor.x,y-target.anchor.y);
   const original=measure(p.x,p.y);

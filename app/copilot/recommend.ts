@@ -5,7 +5,7 @@ import {preferenceBonus, rankReferences, referenceForCrop, suitableReferences, t
 export {rankReferences} from './reference-ranking';
 
 export type Strategy='personal'|'balanced'|'explore';
-export type ReferenceEntry={id:string;hash:string;name:string;thumbnail:string;preview?:string;boardId:string;boardName:string;sourceUrl?:string;features:PhotoFeatures;cloud?:CloudNotes};
+export type ReferenceEntry={id:string;hash:string;name:string;thumbnail:string;preview?:string;boardId:string;boardName:string;sourceUrl?:string;author?:string;license?:'CC0 1.0'|'CC BY-SA 4.0';features:PhotoFeatures;cloud?:CloudNotes};
 export type Theme={id:string;name:string;kind:'光色'|'构图'|'题材';members:string[]};
 export type ThemeEdit={name?:string;include?:string[];exclude?:string[]};
 export type Preference=Record<string,number>;

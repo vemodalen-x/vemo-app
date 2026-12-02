@@ -60,3 +60,9 @@
   .page-photo-actions { display: grid; gap: 6px; }
   .page-photo-actions .open-camera { font-size: .82rem; padding-inline: 8px; }
 }
+
+.practice-controls { display:flex; gap:12px; align-items:end; flex-wrap:wrap; }
+.practice-controls label { display:grid; gap:5px; flex:1 1 190px; font-size:.88rem; }
+.practice-controls select { min-height:44px; min-width:0; border:1px solid #4b5870; border-radius:8px; padding:6px 10px; color:#eef2fb; background:#232b39; font:inherit; }
+.practice-controls a, .framing-photo-credit a { color:#bdcdf9; text-decoration:underline; text-underline-offset:3px; }
+.practice-controls a { min-height:44px; display:flex; align-items:center; font-size:.88rem; }
