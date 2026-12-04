@@ -29,7 +29,7 @@ export type GenerationInput = {
 };
 
 export type GenerationResult = { image: string; model: string; requestedSize: string };
-export type VisionInput = { image: string; candidates?: string[]; purpose?: 'study'|'composition'; cropHints?:CropHint[]; aspect?:number; consent: true };
+export type VisionInput = { image: string; candidates?: string[]; purpose?: 'study'|'composition'; cropHints?:CropHint[]; editorialHints?:CropHint[]; editorialSheet?:string; aspect?:number; consent: true };
 export type VisionResult = { schema: typeof analysisSchema; model: string; notes: CloudNotes };
 
 export type GenerationJobKey = { id: string; token: string };

@@ -42,13 +42,24 @@
 }
 ```
 
-`image` 最多 300,000 个字符，服务端读取上限为 304,096 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。配额与成片共享 D1 帐本，测试站默认每日 80 单位、每网络每日 12 单位、最多四个并发。
+`image` 最多 300,000 个字符，服务端读取上限为 428,192 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。配额与成片共享 D1 帐本，测试站默认每日 80 单位、每网络每日 12 单位、最多四个并发。
 
 ### Pikso 构图建议
 
-传 `purpose: "composition"`、`consent: true`、缩小的 JPEG、原画面宽高比 `aspect` 和至多三个候选的 `cropHints`。每个候选包含 `id` 与 `box: {x,y,w,h}`，坐标相对于完整图像归一化。Pikso `/v1/responses` 默认使用 `gpt-6.2-sol`，已用真实照片确认该模型可用。`GET /api/copilot/config` 在云端开启时返回 `compositionModel`，供客户端展示配置和隔离结果缓存。服务端可用 `LUMA_COMPOSITION_MODEL` 指定其他已验证的模型。每次构图使用一次工作台配额预留和 34 秒上游窗口。页面同时展示响应中的实际模型。
+传 `purpose: "composition"`、`consent: true`、缩小的 JPEG、原图宽高比 `aspect` 和至多三个规则候选 `cropHints`。新版可附至多六个 `editorialHints` 和一张 `editorialSheet`。后者是从同一张照片制作的 A–F 候选缩略图拼图，上限为 120,000 字符。拼图可省略，模型仍能读取候选坐标。每个候选包含 `id` 与 `box: {x,y,w,h}`。所有坐标相对完整原图归一化。
 
-模型可以返回一个可选的 `notes.crop`，包含 `name`、`reason` 和 `box`。服务器检查边界和最小面积，浏览器复核显著区域保留、横线、画幅与重复框，在通过后加入本地候选。云端结果缺少裁剪框或服务异常时，可以继续使用原有规则构图。
+Pikso `/v1/responses` 默认使用 `gpt-6.2-sol`。一次用户确认对应一次云请求与一次工作台配额预留，上游窗口 34 秒。页面显示实际模型。`GET /api/copilot/config` 返回启用的 `compositionModel`，由 `LUMA_COMPOSITION_MODEL` 配置。缓存区分照片、候选几何、构图版本和模型。
+
+| 字段 | 含义 |
+|---|---|
+| `notes.framing.decision` | `keep` 明确保留原幅，`reframe` 建议新的编辑取舍 |
+| `notes.framing.reason` | 说明具体保留的关系及移除的干扰 |
+| `notes.framing.option` | 必须是请求中已有的编辑候选 ID |
+| `notes.framing.protect` | 至多三个不可缺失的局部区域，各含 `label` 与 `box` |
+| `notes.crop` | 可选的自定义框，含 `name`、`reason` 和 `box` |
+| `notes.preferred` | 原有规则候选的排序，仅接受 `candidates` 中的 ID |
+
+浏览器复核新框与原图的面积比、输出画幅、显著区覆盖、连贯横线、模型标出的必要区域，以及与现有候选的重合与边缘差异。自定义框通过才采用，安全的编辑候选可补位。模型建议或关键区域校验需要保留原幅时，会显示独立的原幅方案。用户锁定的参考方案继续排在首位。旧客户端仍可读取原有的 `notes.crop` 与 `notes.preferred`。网络错误和低可信结果会保留本地操作。
 
 ### 灵感库单张摄影解析
 

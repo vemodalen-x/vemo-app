@@ -8,10 +8,11 @@ import {compositionModel,compositionSchema} from '../../domain/cloud-composition
 import type {VisionResult} from '../../domain/api-contract';
 import {createAnalyzer,createSampler} from './local-client';
 import {recordFeedback} from './index';
-import {recommendPlans,withCloudCrop,type Plan,type Preference,type ReferenceEntry,type Strategy} from './recommend';
+import {editorialOptions,recommendPlans,withCloudCrop,type Plan,type Preference,type ReferenceEntry,type Strategy} from './recommend';
 import {requestVisionResult} from '../api-client';
 import {isCompositionReference,isDefaultReference,rankFramingReferences,type Anchor} from './framing';
 import {cropPhoto} from './crop';
+import {editorialSheet} from './editorial-sheet';
 import './copilot.css';
 
 export default function CompositionPanel({source,preview,original,name,references,lockedReference,lockedAnchor,preference,strategy,cloudAllowed,configuredModel=compositionModel,onUse,onDownload}: {
@@ -38,21 +39,27 @@ export default function CompositionPanel({source,preview,original,name,reference
         const fresh=sampler.read(source,source.width,source.height,160);
         try{if(fresh)resolved=analyzePixels(fresh);}catch{/* Keep other editing tools available. */}
       }
-      setFeatures(resolved);setStatus(resolved?'':'本地分析暂不可用，仍可直接调色和导出。');
+      setFeatures(resolved?{...resolved,aspect:source.width/source.height}:null);setStatus(resolved?'':'本地分析暂不可用，仍可直接调色和导出。');
     });else setStatus('这张照片暂时无法分析。');
     return()=>{current=false;job.current?.abort();analyzer.close();sampler.close();};
   },[source]);
-  const plans=useMemo(()=>{
-    if(!features)return [];
+  const rules=useMemo(()=>{
+    if(!features)return null;
     const fixed=references.find(entry=>entry.id===lockedReference);
     const eligible=fixed?[fixed]:rankFramingReferences(features,references.filter(isCompositionReference),strategy,preference).slice(0,12).map(match=>match.entry);
-    const local=recommendPlans(features,eligible,strategy,preference,cloud?.notes,!!fixed,lockedAnchor);
-    return withCloudCrop(features,local,cloud?.notes);
-  },[features,references,lockedReference,lockedAnchor,strategy,preference,cloud]);
+    const base=recommendPlans(features,eligible,strategy,preference,undefined,!!fixed,lockedAnchor);
+    return {eligible,locked:!!fixed,base,editorial:editorialOptions(features,base)};
+  },[features,references,lockedReference,lockedAnchor,strategy,preference]);
+  const plans=useMemo(()=>{
+    if(!features||!rules)return [];
+    if(!cloud)return rules.base;
+    const ranked=recommendPlans(features,rules.eligible,strategy,preference,cloud.notes,rules.locked,lockedAnchor);
+    return withCloudCrop(features,ranked,cloud.notes);
+  },[features,rules,strategy,preference,cloud,lockedAnchor]);
   const chosen=plans.find(plan=>plan.id===selection)??plans[0];
 
   async function review(){
-    if(busy||job.current||!plans.length)return;
+    if(busy||job.current||!rules?.base.length)return;
     const controller=new AbortController();job.current=controller;setBusy('cloud');setStatus('');
     try{
       const canvas=canvasOf(source,source.width,source.height,640);
@@ -63,16 +70,17 @@ export default function CompositionPanel({source,preview,original,name,reference
         image=smaller.toDataURL('image/jpeg',.65);
         smaller.width=1;smaller.height=1;
       }
+      const sheet=editorialSheet(canvas,rules.editorial);
       canvas.width=1;canvas.height=1;
-      const rules=plans.filter(plan=>plan.id!=='cloud-crop');
-      const candidates=rules.map(plan=>plan.id);
-      const cropHints=rules.map(({id,box})=>({id,box}));
+      const candidates=rules.base.map(plan=>plan.id);
+      const cropHints=rules.base.map(({id,box})=>({id,box}));
+      const editorialHints=rules.editorial;
       const aspect=source.width/source.height;
-      const hash=await sha256(new TextEncoder().encode(JSON.stringify([image,cropHints,aspect,compositionSchema,configuredModel])));
+      const hash=await sha256(new TextEncoder().encode(JSON.stringify([image,cropHints,editorialHints,aspect,compositionSchema,configuredModel])));
       const cacheKey='composition:'+compositionSchema+':'+hash;
       if(controller.signal.aborted)return;
       const cached=await readCopilot<VisionResult>(cacheKey).catch(()=>undefined);
-      const result=cached??await requestVisionResult({image,candidates,cropHints,aspect,purpose:'composition',consent:true},controller.signal);
+      const result=cached??await requestVisionResult({image,candidates,cropHints,editorialHints,editorialSheet:sheet,aspect,purpose:'composition',consent:true},controller.signal);
       if(controller.signal.aborted)return;
       setCloud(result);setSelection(null);
       if(!cached)void saveCopilot(cacheKey,result).catch(()=>{});
@@ -114,12 +122,12 @@ export default function CompositionPanel({source,preview,original,name,reference
       {chosen.reference&&<div className="copilot-evidence"><img src={chosen.reference.thumbnail} alt="灵感参考"/><div><strong>{chosen.reference.boardName}</strong><p>{chosen.reference.name}{chosen.referenceReason?' · '+chosen.referenceReason:''}</p>{chosen.reference.sourceUrl&&<a href={chosen.reference.sourceUrl} target="_blank" rel="noreferrer">作品来源</a>}</div></div>}
       <div className="dual"><button className="primary" type="button" disabled={busy==='crop'} onClick={()=>void apply(true)}>{busy==='crop'?'正在裁剪…':'用此构图继续调色'}</button><button className="secondary" type="button" disabled={busy==='crop'} onClick={()=>void apply(false)}>下载裁剪 JPG</button></div>
       {cloudAllowed&&<details className="copilot-cloud"><summary>Pikso 云端构图 · {configuredModel}</summary>
-        <p>确认后只发送当前照片最长边 640 像素的副本。模型可解读场景、排序本地方案，并提出一个通过本地校验的裁剪框。</p>
+        <p>确认后发送最长边 640 像素的照片副本、候选缩略图和裁剪坐标。AI 会判断应保留哪些画面关系，再推荐新框或保留原幅。</p>
         <button className="secondary" type="button" disabled={!!busy} onClick={()=>void review()}>{busy==='cloud'?'正在分析构图…':cloud?'重新查看 AI 构图':'同意并生成 AI 构图'}</button>
         {cloud&&<div className="copilot-detail">
           <p><strong>{cloud.model}</strong> · {cloud.notes.scene} · {cloud.notes.subject}</p>
           <p>{cloud.notes.composition}</p><p>{cloud.notes.lighting}</p>
-          <p>{plans.some(plan=>plan.id==='cloud-crop')?'AI 裁剪已加入上方方案，可切换比较。':'当前采用已通过校验的本地裁剪框。'}</p>
+          <p>{plans.some(plan=>plan.id==='cloud-crop')?'新的 AI 裁剪已加入上方方案。':plans.some(plan=>plan.id==='cloud-original')?'原幅已加入方案，可与其他裁剪框比较。':'可继续比较本地裁剪方案。'}</p>
         </div>}
       </details>}
     </>}

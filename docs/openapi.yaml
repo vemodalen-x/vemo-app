@@ -46,7 +46,7 @@ paths:
     post:
       operationId: requestVision
       summary: Analyze one explicitly authorized photo or review known crop options
-      description: Maximum JSON payload is 304096 bytes. Provider timeout is 14 seconds for legacy review, 24 seconds for study, and 34 seconds for composition.
+      description: Maximum JSON payload is 428192 bytes. Provider timeout is 14 seconds for legacy review, 24 seconds for study, and 34 seconds for composition.
       parameters:
         - $ref: "#/components/parameters/SameOrigin"
       requestBody:
@@ -81,6 +81,21 @@ paths:
                     properties:
                       id: {type: string}
                       box: {$ref: "#/components/schemas/NormalizedCropBox"}
+                editorialHints:
+                  type: array
+                  description: Validated compositions that differ from the rule plans.
+                  maxItems: 6
+                  items:
+                    type: object
+                    required: [id, box]
+                    properties:
+                      id: {type: string, pattern: '^edit-(left|right|top|bottom|center|room-left|room-right)$'}
+                      box: {$ref: "#/components/schemas/NormalizedCropBox"}
+                editorialSheet:
+                  type: string
+                  maxLength: 120000
+                  description: Optional JPEG contact sheet of the submitted editorial hints, labeled A to F in order.
+                  pattern: '^data:image/jpeg;base64,/9j/[A-Za-z0-9+/=]+$'
                 consent:
                   const: true
       responses:
@@ -291,6 +306,22 @@ components:
           maxItems: 3
           items: {type: string, minLength: 1, maxLength: 30}
         study: {$ref: "#/components/schemas/PhotoStudy"}
+        framing:
+          type: object
+          required: [decision, reason, protect]
+          properties:
+            decision: {enum: [keep, reframe]}
+            reason: {$ref: "#/components/schemas/ShortNote"}
+            option: {type: string, description: One editorial hint ID submitted with the request}
+            protect:
+              type: array
+              maxItems: 3
+              items:
+                type: object
+                required: [label, box]
+                properties:
+                  label: {type: string, minLength: 1, maxLength: 32}
+                  box: {$ref: "#/components/schemas/NormalizedRegion"}
         crop:
           type: object
           required: [name, reason, box]
@@ -306,6 +337,14 @@ components:
         y: {type: number, minimum: 0, maximum: 1}
         w: {type: number, minimum: 0.25, maximum: 1}
         h: {type: number, minimum: 0.25, maximum: 1}
+    NormalizedRegion:
+      type: object
+      required: [x, y, w, h]
+      properties:
+        x: {type: number, minimum: 0, maximum: 1}
+        y: {type: number, minimum: 0, maximum: 1}
+        w: {type: number, minimum: 0.025, maximum: 1}
+        h: {type: number, minimum: 0.025, maximum: 1}
     PhotoStudy:
       type: object
       required: [takeaway, camera, color, exercise]

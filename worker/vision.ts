@@ -2,11 +2,14 @@ import { finishOperation, logOperation, reserveOperation, type CloudEnv } from '
 import {apiPaths,type ApiError,type CopilotConfig,type VisionResult} from '../domain/api-contract';
 import {analysisSchema,cloudLimit,cloudModel,parseCloudNotes} from '../domain/cloud-notes';
 import {piksoRequest} from './pikso';
-import {compositionModel,readCropHints} from '../domain/cloud-composition';
+import {compositionModel,editorialSheetLimit,readCropHints,readEditorialHints} from '../domain/cloud-composition';
 import {readLimited} from './io';
+import {compositionPrompt} from './composition-prompt';
 
 const reply=(body:ApiError|CopilotConfig|VisionResult,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store'}});
-const maxBody=cloudLimit+4096;
+const maxBody=cloudLimit+editorialSheetLimit+8192;
+const isJpeg=(value:unknown,limit:number):value is string=>typeof value==='string'&&value.length<=limit
+  &&/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(value);
 
 async function smallJson(request:Request) {
   const reader=request.body?.getReader();
@@ -21,7 +24,7 @@ async function smallJson(request:Request) {
       if(length>maxBody){await reader.cancel();return null;}
       body+=decoder.decode(next.value,{stream:true});
     }
-    return JSON.parse(body+decoder.decode()) as {image?:unknown;candidates?:unknown;purpose?:unknown;cropHints?:unknown;aspect?:unknown;consent?:unknown};
+    return JSON.parse(body+decoder.decode()) as {image?:unknown;candidates?:unknown;purpose?:unknown;cropHints?:unknown;editorialHints?:unknown;editorialSheet?:unknown;aspect?:unknown;consent?:unknown};
   }finally{reader.releaseLock();}
 }
 
@@ -38,10 +41,11 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
   if(Number(request.headers.get('content-length')??0)>maxBody)return reply({error:'分析图片过大。'},413);
   let payload:Awaited<ReturnType<typeof smallJson>>;
   try{payload=await smallJson(request);}catch{payload=null;}
-  if(!payload||payload.consent!==true||typeof payload.image!=='string'||payload.image.length>cloudLimit
-    ||!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(payload.image))return reply({error:'请确认上传一张有效的 JPEG 分析图。'},400);
+  if(!payload||payload.consent!==true||!isJpeg(payload.image,cloudLimit))return reply({error:'请确认上传一张有效的 JPEG 分析图。'},400);
   const isStudy=payload.purpose==='study';
   const isComposition=payload.purpose==='composition';
+  const editorialHints=isComposition?readEditorialHints(payload.editorialHints):[];
+  const sheet=editorialHints.length&&isJpeg(payload.editorialSheet,editorialSheetLimit)?payload.editorialSheet:undefined;
   const candidates=!isStudy&&Array.isArray(payload.candidates)?payload.candidates.filter((id):id is string=>typeof id==='string'&&/^[a-z0-9:-]{1,30}$/.test(id)).slice(0,3):[];
   const op = env ? await reserveOperation(env, request, 'vision') : null;
   if (op instanceof Response) return op;
@@ -60,13 +64,14 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
     const guidance = isStudy
       ? ' Add a study object with four nonempty strings: takeaway (why the photo works, using visible evidence), camera (camera angle, shot size, or perspective cues and uncertainty), color (name visible hues and tonal relationships; no numeric percentages), exercise (two specific, safe and feasible steps to recreate the visual principle for this type of scene). In composition explain subject placement, negative space or leading lines when visible. In lighting cite visible highlights or shadows before proposing apparent direction, or say it cannot be determined. Do not invent elements. Keep each field within 90 Chinese characters. Return preferred: [].'
       : isComposition
-      ? ' You may propose a single crop for the supplied original photo. The only numerical coordinates allowed are this proposed crop box. Use crop: {"name":"short composition name","reason":"what you see and why this framing helps","box":{"x":0.10,"y":0.10,"w":0.78,"h":0.79}}. Coordinates are normalized to the uncropped image, origin at top left, width and height describe extent. Preserve people, hands, and meaningful context, prefer conservative framing covering at least 45% of the image. Do not propose nearly the full frame, a duplicate, or a crop you cannot justify; omit crop when unsure. Use preferred to rank up to three existing locally checked crop IDs only when they help. Existing proposals with normalized boxes and original aspect are: '+JSON.stringify({candidates,cropHints,aspect})+'.'
+      ? '\n'+compositionPrompt(candidates,cropHints,editorialHints,aspect,!!sheet)
       : ' Use preferred as an ordered array of valid provided crop IDs only if the general framing makes one more plausible, otherwise []. The locally validated candidate IDs and their intentions are: '+JSON.stringify(candidates)+'. context=full environment, frame-*=standard aspect, gentle-*=small edge trim. Do not claim to see a rendered crop.';
     const model=isComposition?selectedCompositionModel:cloudModel;
     const response=await piksoRequest(key,'/responses',JSON.stringify({
-      model,store:false,max_output_tokens:isStudy?1100:isComposition?1000:480,reasoning:{effort:'low'},
+      model,store:false,max_output_tokens:isStudy?1100:isComposition?1400:480,reasoning:{effort:'low'},
       input:[{role:'user',content:[{type:'input_text',text:common+guidance},
-        {type:'input_image',detail:isComposition?'high':'low',image_url:payload.image}]}],
+        {type:'input_image',detail:isComposition?'high':'low',image_url:payload.image},
+        ...(sheet?[{type:'input_image',detail:'high',image_url:sheet}]:[])]}],
     }),abort.signal);
     if(!response.ok){
       if(!response.bodyUsed)await response.body?.cancel();
@@ -79,7 +84,13 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
     try{notes=parseCloudNotes(JSON.parse((text??'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')));}catch{ /* Invalid response is treated as unavailable. */ }
     if(!notes||(isStudy&&!notes.study))return reply({error:'云端结果格式异常，已保留本地建议。'},502);
     notes.preferred=notes.preferred.filter(id=>candidates.includes(id));
-    if(!isComposition)delete notes.crop;
+    if(!isComposition){
+      delete notes.crop;
+      delete notes.framing;
+    }else if(notes.framing){
+      if(!editorialHints.some(item=>item.id===notes.framing?.option))delete notes.framing.option;
+      if(notes.framing.decision==='keep')delete notes.crop;
+    }
     const actualModel=typeof result.model==='string'&&/^[a-zA-Z0-9._:-]{1,72}$/.test(result.model)?result.model:model;
     succeeded = true;
     return reply({notes,model:actualModel,schema:analysisSchema});

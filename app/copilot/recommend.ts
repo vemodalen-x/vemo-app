@@ -1,5 +1,5 @@
 import {recipes} from '../film';
-import {readCropBox} from '../../domain/cloud-composition';
+import {editorialLimit,readCropBox,type CropHint} from '../../domain/cloud-composition';
 import {isFramingCompatible,referenceCrop,targetForReference,type Anchor} from './framing';
 import type {CloudNotes,CropBox,PhotoFeatures} from './features';
 import {preferenceBonus, rankReferences, referenceForCrop, suitableReferences, type RankedReference} from './reference-ranking';
@@ -171,31 +171,99 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
   });
 }
 
-export function withCloudCrop(source:PhotoFeatures,plans:Plan[],notes:CloudNotes|undefined):Plan[]{
-  if(!notes?.crop||!plans.length)return plans;
-  const box=readCropBox(notes.crop.box);
-  if(!box)return plans;
-  const area=box.w*box.h;
-  const aspect=source.aspect*box.w/box.h;
-  if(area>.96||aspect<.48||aspect>2.45)return plans;
-  const retention=visibleFocus(box,source.composition.focus);
-  const confidence=source.composition.confidence;
-  if((confidence>=.22&&retention<.92)||(confidence<.22&&area<.66))return plans;
-  if(source.composition.horizontalSupport&&source.composition.horizontalSupport>=.875){
-    const line=source.composition.horizontal;
-    if(line>=0&&(line<box.y+.07*box.h||line>box.y+.93*box.h))return plans;
+function intersection(a:CropBox,b:CropBox){
+  return Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x))
+    *Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
+}
+
+function similarFrames(box:CropBox,other:CropBox){
+  const overlap=intersection(box,other);
+  const iou=overlap/(box.w*box.h+other.w*other.h-overlap);
+  const edgeShift=Math.max(Math.abs(box.x-other.x),Math.abs(box.y-other.y),
+    Math.abs(box.x+box.w-other.x-other.w),Math.abs(box.y+box.h-other.y-other.h));
+  return iou>.945||(iou>.86&&edgeShift<.055);
+}
+
+function canReframe(source:PhotoFeatures,input:CropBox,protect:readonly {box:CropBox}[]=[]){
+  const box=readCropBox(input);
+  if(!box)return false;
+  const area=box.w*box.h,aspect=source.aspect*box.w/box.h;
+  if(area>.965||aspect<.48||aspect>2.45)return false;
+  const {focus,confidence,horizontal,horizontalSupport}=source.composition;
+  if(confidence>=.22?visibleFocus(box,focus)<.92:area<.66)return false;
+  if((horizontalSupport??0)>=.875&&horizontal>=0
+    &&(horizontal<box.y+.07*box.h||horizontal>box.y+.93*box.h))return false;
+  return keepsRegions(box,protect);
+}
+
+function keepsRegions(box:CropBox,regions:readonly {box:CropBox}[]){
+  return regions.every(({box:region})=>visibleFocus(box,region)>=.98);
+}
+
+const editorialLabels:Record<string,string>={
+  'edit-left':'左缘减法','edit-right':'右缘减法','edit-top':'上缘减法','edit-bottom':'下缘减法',
+  'edit-center':'收紧焦点','edit-room-left':'向左留空间','edit-room-right':'向右留空间',
+};
+
+export function editorialOptions(source:PhotoFeatures,plans:Plan[]):CropHint[]{
+  const {focus,confidence}=source.composition;
+  const cx=focus.x+focus.w/2,cy=focus.y+focus.h/2;
+  // Edge trims protect the central concentration of detail. The model decides whether the removed content is expendable.
+  const trim=(space:number)=>clip(space-.026,.075,confidence>=.22?.23:.14);
+  const l=trim(focus.x),r=trim(1-focus.x-focus.w),t=trim(focus.y),b=trim(1-focus.y-focus.h);
+  const size=Math.max(.82,Math.min(.95,Math.max(focus.w,focus.h)+.05));
+  const offset=(point:number,anchor:number)=>clip(point-anchor*size,0,1-size);
+  const placed=(x:number):CropBox=>({x:offset(cx,x),y:offset(cy,.5),w:size,h:size});
+  const draft:CropHint[]=[
+    {id:'edit-left',box:{x:l,y:0,w:1-l,h:1}},
+    {id:'edit-right',box:{x:0,y:0,w:1-r,h:1}},
+    {id:'edit-top',box:{x:0,y:t,w:1,h:1-t}},
+    {id:'edit-bottom',box:{x:0,y:0,w:1,h:1-b}},
+    {id:'edit-center',box:placed(.5)},
+    {id:'edit-room-left',box:placed(.67)},
+    {id:'edit-room-right',box:placed(.33)},
+  ];
+  const options:CropHint[]=[];
+  for(const option of draft){
+    if(options.length===editorialLimit)break;
+    if(!canReframe(source,option.box)||[...plans,...options].some(plan=>similarFrames(option.box,plan.box)))continue;
+    options.push(option);
   }
-  if(plans.some(plan=>{
-    const old=plan.box;
-    const intersect=Math.max(0,Math.min(box.x+box.w,old.x+old.w)-Math.max(box.x,old.x))
-      *Math.max(0,Math.min(box.y+box.h,old.y+old.h)-Math.max(box.y,old.y));
-    return intersect/(area+old.w*old.h-intersect)>.945;
-  }))return plans;
-  const picked=plans.find(item=>item.id!=='reference-layout')??plans[0];
-  const plan:Plan={id:'cloud-crop',kind:'AI · '+notes.crop.name,ratio:'自定义',aspect,box,retention,
-    fit:.47*retention+.14*area,advice:notes.crop.reason,lookId:picked.lookId,filterReason:picked.filterReason};
-  // Keep a manually locked reference ahead of alternatives.
-  return plans[0].id==='reference-layout'?[plans[0],plan,...plans.slice(1,2)]:[plan,...plans.slice(0,2)];
+  return options;
+}
+
+export function withCloudCrop(source:PhotoFeatures,plans:Plan[],notes:CloudNotes|undefined):Plan[]{
+  if(!notes||!plans.length)return plans;
+  const locked=plans[0].id==='reference-layout';
+  const base=plans.find(item=>item.id!=='reference-layout')??plans[0];
+  const framing=notes.framing;
+  const withOriginal=(advice:string,kind:string)=>{
+    const original:Plan={...base,id:'cloud-original',kind,ratio:'原始比例',aspect:source.aspect,
+      retention:1,box:{x:0,y:0,w:1,h:1},advice,reference:undefined,referenceReason:undefined,alternatives:undefined};
+    const alternatives=plans.filter(plan=>plan.id!=='reference-layout'&&plan.box.w*plan.box.h<.998);
+    return locked?[plans[0],original,...alternatives.slice(0,1)]:[original,...alternatives.slice(0,2)];
+  }
+  if(framing?.decision==='keep')return withOriginal(framing.reason,'AI · 保留原幅');
+  const option=framing?.option&&editorialOptions(source,plans).find(item=>item.id===framing.option);
+  const choices=[
+    ...(notes.crop?[notes.crop]:[]),
+    ...(option?[{box:option.box,name:editorialLabels[option.id],reason:framing?.reason??'沿用已校验的收边方案。'}]:[]),
+  ];
+  const picked=choices.find(({box})=>canReframe(source,box,framing?.protect)&&!plans.some(plan=>similarFrames(box,plan.box)));
+  if(!picked){
+    if(!framing?.protect.length)return plans;
+    const safe=plans.find(plan=>keepsRegions(plan.box,framing.protect));
+    if(!safe){
+      const labels=framing.protect.map(region=>region.label).join('、');
+      return withOriginal('保留原幅，给'+labels+'留出完整空间。','保留原幅');
+    }
+    return locked||safe===plans[0]?plans:[safe,...plans.filter(plan=>plan.id!==safe.id)];
+  }
+  const {box,name,reason}=picked;
+  const aspect=source.aspect*box.w/box.h,retention=visibleFocus(box,source.composition.focus);
+  const plan:Plan={id:'cloud-crop',kind:'AI · '+name,ratio:'自定义',aspect,box,retention,
+    fit:.47*retention+.14*box.w*box.h,advice:reason,lookId:base.lookId,filterReason:base.filterReason};
+  return locked?[plans[0],plan,...plans.slice(1,2)]:[plan,...plans.slice(0,2)];
 }
 
 export function framingAdvice(features:PhotoFeatures){
