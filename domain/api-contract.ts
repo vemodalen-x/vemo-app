@@ -14,7 +14,7 @@ export const apiPaths = {
 
 export type ApiError = { error: string };
 export type GenerationStatus = { ready: boolean; requiresSignIn: false; delivery?: 'queue' };
-export type CopilotConfig = { cloud: boolean; model: string | null };
+export type CopilotConfig = { cloud: boolean; model: string | null; compositionModel?: string };
 
 export type GenerationInput = {
   original: Blob;

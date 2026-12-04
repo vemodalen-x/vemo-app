@@ -4,7 +4,7 @@ import {adjustRecommendation,profilePixels,rankAgainstTargets} from '../app/luts
 import {autoTone} from '../app/luts/auto-tone';
 import {withCloudCrop,recommendPlans} from '../app/copilot/recommend';
 import type {PhotoFeatures} from '../app/copilot/features';
-import {readCropBox,mayTryCompositionAlias} from '../domain/cloud-composition';
+import {readCropBox} from '../domain/cloud-composition';
 import {baseRecipes} from '../domain/film';
 import {vision} from '../worker/vision';
 import type {VisionResult} from '../domain/api-contract';
@@ -46,26 +46,43 @@ test('AI composition adds a validated distinctive frame and keeps local plans wh
   assert.equal(readCropBox({x:.75,y:0,w:.7,h:1}),null);
 });
 
-test('Pikso composition attempts 5.2-sol and retries only an explicit model alias error',async(t)=>{
-  const seen:string[]=[];
-  const crop={box:{x:.1,y:.1,w:.80,h:.80},name:'主体留空间',reason:'保留两侧的环境'};
-  t.mock.method(globalThis,'fetch',async(_url:unknown,init?:RequestInit)=>{
-    const body=JSON.parse(String(init?.body));
-    seen.push(body.model);
-    if(seen.length===1)return Response.json({error:{code:'model_not_found'}},{status:404});
-    return Response.json({model:'gpt-5.2-2025-12-11',output_text:JSON.stringify({...notes,crop,preferred:['context','forged']})});
-  });
-  const origin='https://studio.example.test';
-  const request=new Request(origin+'/api/copilot/vision',{method:'POST',headers:{Origin:origin},body:JSON.stringify({
+function compositionRequest(origin:string) {
+  return new Request(origin+'/api/copilot/vision',{method:'POST',headers:{Origin:origin},body:JSON.stringify({
     image:'data:image/jpeg;base64,/9j/a',purpose:'composition',candidates:['context'],consent:true,
   })});
-  const response=await vision(request,'unit-test-provider-key');
+}
+
+test('Pikso composition sends photographs to 6.2 Sol and exposes the returned model',async(t)=>{
+  const seen:Array<{model:string;path:string;image:unknown}>=[];
+  const crop={box:{x:.1,y:.1,w:.80,h:.80},name:'主体留空间',reason:'保留两侧的环境'};
+  t.mock.method(globalThis,'fetch',async(url:unknown,init?:RequestInit)=>{
+    const body=JSON.parse(String(init?.body));
+    seen.push({model:body.model,path:new URL(String(url)).pathname,image:body.input[0].content[1]});
+    return Response.json({model:'gpt-6.2-sol',output_text:JSON.stringify({...notes,crop,preferred:['context','forged']})});
+  });
+  const response=await vision(compositionRequest('https://studio.example.test'),'unit-test-provider-key');
   assert.equal(response.status,200);
   const result=await response.json() as VisionResult;
-  assert.deepEqual(seen,['gpt-5.2-sol','gpt-5.2']);
-  assert.equal(result.model,'gpt-5.2-2025-12-11');
+  assert.deepEqual(seen,[{model:'gpt-6.2-sol',path:'/v1/responses',image:{type:'input_image',detail:'high',image_url:'data:image/jpeg;base64,/9j/a'}}]);
+  assert.equal(result.model,'gpt-6.2-sol');
   assert.deepEqual(result.notes.crop,crop);
   assert.deepEqual(result.notes.preferred,['context']);
-  assert.equal(mayTryCompositionAlias(429,'rate limit: unknown model'),false);
-  assert.equal(mayTryCompositionAlias(503,'server unavailable'),false);
+});
+
+test('composition model is configurable and upstream failure preserves local fallback',async(t)=>{
+  let seen=0;
+  t.mock.method(globalThis,'fetch',async(_url:unknown,init?:RequestInit)=>{
+    seen++;
+    assert.equal(JSON.parse(String(init?.body)).model,'gpt-5.6-sol');
+    return Response.json({error:{code:'model_not_found'}},{status:404});
+  });
+  const origin='https://studio.example.test';
+  const config=new Request(origin+'/api/copilot/config');
+  const overridden=await vision(config,'unit-test-provider-key',true,origin,undefined,'gpt-5.6-sol');
+  assert.deepEqual(await overridden.json(),{cloud:true,model:'gpt-5.6-sol',compositionModel:'gpt-5.6-sol'});
+  const defaultConfig=await vision(config,'unit-test-provider-key');
+  assert.deepEqual(await defaultConfig.json(),{cloud:true,model:'gpt-5.6-sol',compositionModel:'gpt-6.2-sol'});
+  const response=await vision(compositionRequest(origin),'unit-test-provider-key',true,origin,undefined,'gpt-5.6-sol');
+  assert.equal(response.status,502);
+  assert.equal(seen,1);
 });

@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useMemo,useState} from 'react';
 import {getCopilotConfig} from '../api-client';
+import type {CopilotConfig} from '../../domain/api-contract';
 import type {InspirationBoard} from '../luts/inspiration';
 import {defaultFlags,readFlags,saveFlags,type CopilotFlags} from './flags';
 import type {CloudNotes} from './features';
@@ -18,7 +19,7 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
   const [working,setWorking]=useState(false);
   const [edits,setEdits]=useState<Record<string,ThemeEdit>>({});
   const [themes,setThemes]=useState<Theme[]>([]);
-  const [cloudReady,setCloudReady]=useState<boolean|null>(null);
+  const [cloudConfig,setCloudConfig]=useState<CopilotConfig|null>(null);
   useEffect(()=>setFlags(readFlags()),[]);
   const available=flags.library||flags.capture||flags.composition;
   const relevant=available&&(engaged||Boolean(boards?.length));
@@ -48,13 +49,13 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
     return()=>{clearTimeout(idle);abort.abort();};
   },[boards,available,camera]);
   useEffect(()=>{
-    if(!engaged||camera||!flags.cloud||cloudReady!==null)return;
+    if(!engaged||camera||!flags.cloud||cloudConfig!==null)return;
     const abort=new AbortController();
     void getCopilotConfig(abort.signal).then(data=>{
-      if(!abort.signal.aborted)setCloudReady(data.cloud===true);
-    }).catch(()=>{if(!abort.signal.aborted)setCloudReady(false);});
+      if(!abort.signal.aborted)setCloudConfig(data);
+    }).catch(()=>{if(!abort.signal.aborted)setCloudConfig({cloud:false,model:null});});
     return()=>abort.abort();
-  },[engaged,camera,flags.cloud,cloudReady]);
+  },[engaged,camera,flags.cloud,cloudConfig]);
   const own=useMemo(()=>{
     const boardIds=new Set((boards??[]).map(board=>board.id));
     return personal.filter(entry=>boardIds.has(entry.boardId));
@@ -91,5 +92,5 @@ export function useCopilot(boards:InspirationBoard[]|null,engaged:boolean,camera
     const update=(list:ReferenceEntry[])=>list.map(item=>item.id===entry.id?{...item,cloud}:item);
     setPersonal(update);setInitial(update);
   };
-  return {flags,updateFlags,capture,chooseCapture,preference,references,libraryReferences,themes,availableThemes,working,refreshFeedback,refreshThemes,applyNotes,cloudAllowed:flags.cloud&&cloudReady===true};
+  return {flags,updateFlags,capture,chooseCapture,preference,references,libraryReferences,themes,availableThemes,working,refreshFeedback,refreshThemes,applyNotes,cloudAllowed:flags.cloud&&cloudConfig?.cloud===true,compositionModel:cloudConfig?.compositionModel};
 }

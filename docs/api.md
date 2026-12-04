@@ -46,7 +46,7 @@
 
 ### Pikso 构图建议
 
-传 `purpose: "composition"`、`consent: true`、缩小的 JPEG、原画面宽高比 `aspect` 和至多三个候选的 `cropHints`。每个候选包含 `id` 与 `box: {x,y,w,h}`，坐标相对于完整图像归一化。Pikso `/responses` 首选 `gpt-5.2-sol`。仅在上游明确返回模型不支持或无可用模型路由时，尝试 `gpt-5.2`。两次尝试共用 34 秒窗口与一次工作台配额预留。客户端展示响应的模型标识。
+传 `purpose: "composition"`、`consent: true`、缩小的 JPEG、原画面宽高比 `aspect` 和至多三个候选的 `cropHints`。每个候选包含 `id` 与 `box: {x,y,w,h}`，坐标相对于完整图像归一化。Pikso `/v1/responses` 默认使用 `gpt-6.2-sol`，已用真实照片确认该模型可用。`GET /api/copilot/config` 在云端开启时返回 `compositionModel`，供客户端展示配置和隔离结果缓存。服务端可用 `LUMA_COMPOSITION_MODEL` 指定其他已验证的模型。每次构图使用一次工作台配额预留和 34 秒上游窗口。页面同时展示响应中的实际模型。
 
 模型可以返回一个可选的 `notes.crop`，包含 `name`、`reason` 和 `box`。服务器检查边界和最小面积，浏览器复核显著区域保留、横线、画幅与重复框，在通过后加入本地候选。云端结果缺少裁剪框或服务异常时，可以继续使用原有规则构图。
 

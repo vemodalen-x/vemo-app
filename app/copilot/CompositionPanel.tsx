@@ -14,9 +14,9 @@ import {isCompositionReference,isDefaultReference,rankFramingReferences,type Anc
 import {cropPhoto} from './crop';
 import './copilot.css';
 
-export default function CompositionPanel({source,preview,original,name,references,lockedReference,lockedAnchor,preference,strategy,cloudAllowed,onUse,onDownload}: {
+export default function CompositionPanel({source,preview,original,name,references,lockedReference,lockedAnchor,preference,strategy,cloudAllowed,configuredModel=compositionModel,onUse,onDownload}: {
   source:HTMLCanvasElement;preview:string;original:File|string;name:string;references:ReferenceEntry[];lockedReference?:string;lockedAnchor?:Anchor;preference:Preference;
-  strategy:Strategy;cloudAllowed:boolean;onUse:(file:File,plan:Plan)=>void;onDownload:(file:File)=>void;
+  strategy:Strategy;cloudAllowed:boolean;configuredModel?:string;onUse:(file:File,plan:Plan)=>void;onDownload:(file:File)=>void;
 }){
   const [features,setFeatures]=useState<PhotoFeatures|null>(null);
   const [cloud,setCloud]=useState<VisionResult|null>(null);
@@ -68,7 +68,7 @@ export default function CompositionPanel({source,preview,original,name,reference
       const candidates=rules.map(plan=>plan.id);
       const cropHints=rules.map(({id,box})=>({id,box}));
       const aspect=source.width/source.height;
-      const hash=await sha256(new TextEncoder().encode(JSON.stringify([image,cropHints,aspect,compositionSchema,compositionModel])));
+      const hash=await sha256(new TextEncoder().encode(JSON.stringify([image,cropHints,aspect,compositionSchema,configuredModel])));
       const cacheKey='composition:'+compositionSchema+':'+hash;
       if(controller.signal.aborted)return;
       const cached=await readCopilot<VisionResult>(cacheKey).catch(()=>undefined);
@@ -113,7 +113,7 @@ export default function CompositionPanel({source,preview,original,name,reference
       <details className="copilot-cloud"><summary>查看裁剪参数</summary><p>x {chosen.box.x.toFixed(3)} · y {chosen.box.y.toFixed(3)} · w {chosen.box.w.toFixed(3)} · h {chosen.box.h.toFixed(3)} · 比例 {chosen.aspect.toFixed(3)}:1</p></details>
       {chosen.reference&&<div className="copilot-evidence"><img src={chosen.reference.thumbnail} alt="灵感参考"/><div><strong>{chosen.reference.boardName}</strong><p>{chosen.reference.name}{chosen.referenceReason?' · '+chosen.referenceReason:''}</p>{chosen.reference.sourceUrl&&<a href={chosen.reference.sourceUrl} target="_blank" rel="noreferrer">作品来源</a>}</div></div>}
       <div className="dual"><button className="primary" type="button" disabled={busy==='crop'} onClick={()=>void apply(true)}>{busy==='crop'?'正在裁剪…':'用此构图继续调色'}</button><button className="secondary" type="button" disabled={busy==='crop'} onClick={()=>void apply(false)}>下载裁剪 JPG</button></div>
-      {cloudAllowed&&<details className="copilot-cloud"><summary>Pikso 云端构图 · GPT‑5.2</summary>
+      {cloudAllowed&&<details className="copilot-cloud"><summary>Pikso 云端构图 · {configuredModel}</summary>
         <p>确认后只发送当前照片最长边 640 像素的副本。模型可解读场景、排序本地方案，并提出一个通过本地校验的裁剪框。</p>
         <button className="secondary" type="button" disabled={!!busy} onClick={()=>void review()}>{busy==='cloud'?'正在分析构图…':cloud?'重新查看 AI 构图':'同意并生成 AI 构图'}</button>
         {cloud&&<div className="copilot-detail">

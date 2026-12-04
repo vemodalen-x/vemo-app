@@ -2,7 +2,7 @@ import { finishOperation, logOperation, reserveOperation, type CloudEnv } from '
 import {apiPaths,type ApiError,type CopilotConfig,type VisionResult} from '../domain/api-contract';
 import {analysisSchema,cloudLimit,cloudModel,parseCloudNotes} from '../domain/cloud-notes';
 import {piksoRequest} from './pikso';
-import {compositionModel,compositionFallbackModel,mayTryCompositionAlias,readCropHints} from '../domain/cloud-composition';
+import {compositionModel,readCropHints} from '../domain/cloud-composition';
 import {readLimited} from './io';
 
 const reply=(body:ApiError|CopilotConfig|VisionResult,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store'}});
@@ -25,9 +25,13 @@ async function smallJson(request:Request) {
   }finally{reader.releaseLock();}
 }
 
-export async function vision(request:Request,key:string|undefined,enabled=true,origin=new URL(request.url).origin,env?:CloudEnv){
+export async function vision(request:Request,key:string|undefined,enabled=true,origin=new URL(request.url).origin,env?:CloudEnv,modelSetting?:string){
   const url=new URL(request.url),ready=enabled&&Boolean(key);
-  if(url.pathname===apiPaths.copilotConfig&&request.method==='GET')return reply({cloud:ready,model:ready?cloudModel:null});
+  const configuredModel=modelSetting?.trim();
+  const selectedCompositionModel=configuredModel&&/^[a-zA-Z0-9._:-]{1,72}$/.test(configuredModel)?configuredModel:compositionModel;
+  if(url.pathname===apiPaths.copilotConfig&&request.method==='GET'){
+    return reply(ready?{cloud:true,model:cloudModel,compositionModel:selectedCompositionModel}:{cloud:false,model:null});
+  }
   if(request.method!=='POST')return reply({error:'请从工作台提交分析。'},405);
   if(request.headers.get('Origin')!==origin)return reply({error:'请从工作台提交分析。'},403);
   if(!ready||!key)return reply({error:'云端复核暂未开启，可继续使用本地建议。'},503);
@@ -58,20 +62,12 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
       : isComposition
       ? ' You may propose a single crop for the supplied original photo. The only numerical coordinates allowed are this proposed crop box. Use crop: {"name":"short composition name","reason":"what you see and why this framing helps","box":{"x":0.10,"y":0.10,"w":0.78,"h":0.79}}. Coordinates are normalized to the uncropped image, origin at top left, width and height describe extent. Preserve people, hands, and meaningful context, prefer conservative framing covering at least 45% of the image. Do not propose nearly the full frame, a duplicate, or a crop you cannot justify; omit crop when unsure. Use preferred to rank up to three existing locally checked crop IDs only when they help. Existing proposals with normalized boxes and original aspect are: '+JSON.stringify({candidates,cropHints,aspect})+'.'
       : ' Use preferred as an ordered array of valid provided crop IDs only if the general framing makes one more plausible, otherwise []. The locally validated candidate IDs and their intentions are: '+JSON.stringify(candidates)+'. context=full environment, frame-*=standard aspect, gentle-*=small edge trim. Do not claim to see a rendered crop.';
-    let model=isComposition?compositionModel:cloudModel;
-    const call=(id:string)=>piksoRequest(key,'/responses',JSON.stringify({
-      model:id,store:false,max_output_tokens:isStudy?1100:isComposition?1000:480,reasoning:{effort:'low'},
+    const model=isComposition?selectedCompositionModel:cloudModel;
+    const response=await piksoRequest(key,'/responses',JSON.stringify({
+      model,store:false,max_output_tokens:isStudy?1100:isComposition?1000:480,reasoning:{effort:'low'},
       input:[{role:'user',content:[{type:'input_text',text:common+guidance},
         {type:'input_image',detail:isComposition?'high':'low',image_url:payload.image}]}],
     }),abort.signal);
-    let response=await call(model);
-    if(!response.ok&&isComposition&&[400,404,422,503].includes(response.status)){
-      const message=await readLimited(response,16_000).then(bytes=>new TextDecoder().decode(bytes)).catch(()=>'');
-      if(mayTryCompositionAlias(response.status,message)&&!abort.signal.aborted){
-        model=compositionFallbackModel;
-        response=await call(model);
-      }
-    }
     if(!response.ok){
       if(!response.bodyUsed)await response.body?.cancel();
       return reply({error:isComposition?'Piksoart 构图模型暂不可用，可继续使用本地方案。':'Piksoart 暂时无法复核，已保留本地建议。'},502);

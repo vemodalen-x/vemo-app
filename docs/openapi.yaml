@@ -40,7 +40,8 @@ paths:
                 required: [cloud, model]
                 properties:
                   cloud: {type: boolean}
-                  model: {type: [string, "null"]}
+                  model: {type: [string, "null"], description: Model configured for inspiration study and legacy review}
+                  compositionModel: {type: string, description: Model configured for cloud composition when cloud is enabled}
   /api/copilot/vision:
     post:
       operationId: requestVision

@@ -1,6 +1,5 @@
-export const compositionModel='gpt-5.2-sol';
-export const compositionFallbackModel='gpt-5.2';
-export const compositionSchema=1;
+export const compositionModel='gpt-6.2-sol';
+export const compositionSchema=2;
 export type CropBox={x:number;y:number;w:number;h:number};
 export type CropHint={id:string;box:CropBox};
 export type CloudCrop={box:CropBox;name:string;reason:string};
@@ -28,9 +27,4 @@ export function readCloudCrop(input:unknown):CloudCrop|undefined {
   const v=input as Record<string,unknown>,box=readCropBox(v.box);
   if(!box||typeof v.name!=='string'||typeof v.reason!=='string'||!v.name.trim()||!v.reason.trim())return;
   return {box,name:v.name.trim().slice(0,26),reason:v.reason.trim().slice(0,155)};
-}
-
-export function mayTryCompositionAlias(status:number,body:string){
-  if(![400,404,422,503].includes(status))return false;
-  return /model_not_found|model[_ -]?not[_ -]?supported|unknown model|unsupported model|no available (?:channel|provider)|model[^.\n]{0,90}(?:does not exist|not available|not found)|无可用渠道|模型不存在|不支持的模型/i.test(body);
 }

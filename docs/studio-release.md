@@ -13,7 +13,8 @@
 |---|---|---|
 | `PIKSO_API_KEY` | 运行时密钥 | 后端调用 Piksoart |
 | `LUMA_CLOUD_ENABLED` | 由密钥和绑定决定 | 设为 `0` 时拒绝新的生成和视觉复核请求 |
-| `LUMA_COPILOT_CLOUD` | 开启 | 设为 `0` 时只关闭云端构图复核 |
+| `LUMA_COPILOT_CLOUD` | 开启 | 设为 `0` 时关闭云端构图与摄影解析，本地功能照常使用 |
+| `LUMA_COMPOSITION_MODEL` | `gpt-6.2-sol` | Pikso 云构图模型，可在服务端切换到账号支持的其他模型 |
 | `LUMA_CLOUD_DAILY_UNITS` | 80 | UTC 自然日共享上限 |
 | `LUMA_CLOUD_VISITOR_UNITS` | 12 | 同一网络来源在 UTC 自然日的上限。共享网络的访客可能共用额度 |
 | `LUMA_CLOUD_CONCURRENCY` | 4 | 同时占用的处理租约上限 |
