@@ -679,7 +679,8 @@ export default function Studio(){
         if(entry)copilot.applyNotes(entry,notes);
       }}
       intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.references} themes={copilot.availableThemes} working={copilot.working}
-        preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onShoot={copilot.flags.capture?value=>{copilot.chooseCapture(value);setDialog('camera');}:undefined} onNotes={copilot.applyNotes}
+        preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onShoot={copilot.flags.capture?value=>{copilot.chooseCapture(value);setDialog('camera');}:undefined}
+        onCompose={photo&&copilot.flags.composition?value=>{copilot.chooseCapture(value);setDialog('composition');}:undefined} onNotes={copilot.applyNotes}
         onFeedback={copilot.refreshFeedback} onThemeChange={copilot.refreshThemes} cloudAllowed={copilot.cloudAllowed}/></Suspense></CopilotBoundary>:undefined}
       onSave={board=>{setPersonal(previous=>[...(previous??[]).filter(item=>item.id!==board.id),board]);automatic();}}
       onDelete={id=>{setPersonal(previous=>(previous??[]).filter(item=>item.id!==id));if(pinned===id)setPinned(null);}}
@@ -687,7 +688,7 @@ export default function Studio(){
   </Modal>}
   {dialog==='composition'&&photo&&copilot.flags.composition&&<Modal name="AI 自动构图" close={()=>setDialog(null)} wide>
     <CopilotBoundary><Suspense fallback={<p role="status">正在打开构图工具…</p>}><CompositionPanel source={photo.small} preview={baseUrl} original={photo.original}
-      name={photo.file} references={copilot.references} lockedReference={copilot.capture.reference} lockedAnchor={copilot.capture.anchor} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed} configuredModel={copilot.compositionModel}
+      name={photo.file} references={copilot.references} themeMembers={copilot.availableThemes.find(theme=>theme.id===copilot.capture.theme)?.members} lockedReference={copilot.capture.reference} lockedAnchor={copilot.capture.anchor} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed} configuredModel={copilot.compositionModel}
       onDownload={file=>{saveBlob(file,file.name);say('裁剪照片已导出');copilot.refreshFeedback();}}
       onUse={(file,plan)=>{setDialog(null);const suggested=recipes.find(item=>item.id===plan.lookId&&(bankReady||item.lutIndex===undefined));
         void load(file,false,undefined,{recipe:suggested??recipe,adjustment:defaults},plan);copilot.refreshFeedback();}}/></Suspense></CopilotBoundary>

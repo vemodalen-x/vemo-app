@@ -4,10 +4,11 @@ import {analysisSchema,cloudLimit,cloudModel,parseCloudNotes} from '../domain/cl
 import {piksoRequest} from './pikso';
 import {compositionModel,editorialSheetLimit,readCropHints,readEditorialHints} from '../domain/cloud-composition';
 import {readLimited} from './io';
+import {referenceImageLimit} from '../domain/inspiration-framing';
 import {compositionPrompt} from './composition-prompt';
 
 const reply=(body:ApiError|CopilotConfig|VisionResult,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store'}});
-const maxBody=cloudLimit+editorialSheetLimit+8192;
+const maxBody=cloudLimit+editorialSheetLimit+referenceImageLimit+8192;
 const isJpeg=(value:unknown,limit:number):value is string=>typeof value==='string'&&value.length<=limit
   &&/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(value);
 
@@ -24,7 +25,7 @@ async function smallJson(request:Request) {
       if(length>maxBody){await reader.cancel();return null;}
       body+=decoder.decode(next.value,{stream:true});
     }
-    return JSON.parse(body+decoder.decode()) as {image?:unknown;candidates?:unknown;purpose?:unknown;cropHints?:unknown;editorialHints?:unknown;editorialSheet?:unknown;aspect?:unknown;consent?:unknown};
+    return JSON.parse(body+decoder.decode()) as {image?:unknown;candidates?:unknown;purpose?:unknown;cropHints?:unknown;editorialHints?:unknown;editorialSheet?:unknown;reference?:{image?:unknown;aspect?:unknown};aspect?:unknown;consent?:unknown};
   }finally{reader.releaseLock();}
 }
 
@@ -46,13 +47,18 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
   const isComposition=payload.purpose==='composition';
   const editorialHints=isComposition?readEditorialHints(payload.editorialHints):[];
   const sheet=editorialHints.length&&isJpeg(payload.editorialSheet,editorialSheetLimit)?payload.editorialSheet:undefined;
+  const reference=isComposition&&isJpeg(payload.reference?.image,referenceImageLimit)
+    &&typeof payload.reference?.aspect==='number'&&Number.isFinite(payload.reference.aspect)
+    &&payload.reference.aspect>=.25&&payload.reference.aspect<=4
+    ?{image:payload.reference.image,aspect:Math.round(payload.reference.aspect*1000)/1000}:undefined;
+  if(isComposition&&payload.reference!==undefined&&!reference)return reply({error:'构图参考图无效或过大。'},400);
   const candidates=!isStudy&&Array.isArray(payload.candidates)?payload.candidates.filter((id):id is string=>typeof id==='string'&&/^[a-z0-9:-]{1,30}$/.test(id)).slice(0,3):[];
   const op = env ? await reserveOperation(env, request, 'vision') : null;
   if (op instanceof Response) return op;
   const started = Date.now();
   let succeeded = false;
   const abort=new AbortController();
-  const timeout=setTimeout(()=>abort.abort(),isComposition?34_000:isStudy?24_000:14_000);
+  const timeout=setTimeout(()=>abort.abort(),isComposition?(reference?42_000:34_000):isStudy?24_000:14_000);
   const cancel=()=>abort.abort();
   if(request.signal.aborted)abort.abort();
   request.signal.addEventListener('abort',cancel,{once:true});
@@ -64,14 +70,15 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
     const guidance = isStudy
       ? ' Add a study object with four nonempty strings: takeaway (why the photo works, using visible evidence), camera (camera angle, shot size, or perspective cues and uncertainty), color (name visible hues and tonal relationships; no numeric percentages), exercise (two specific, safe and feasible steps to recreate the visual principle for this type of scene). In composition explain subject placement, negative space or leading lines when visible. In lighting cite visible highlights or shadows before proposing apparent direction, or say it cannot be determined. Do not invent elements. Keep each field within 90 Chinese characters. Return preferred: [].'
       : isComposition
-      ? '\n'+compositionPrompt(candidates,cropHints,editorialHints,aspect,!!sheet)
+      ? '\n'+compositionPrompt(candidates,cropHints,editorialHints,aspect,!!sheet,reference?.aspect)
       : ' Use preferred as an ordered array of valid provided crop IDs only if the general framing makes one more plausible, otherwise []. The locally validated candidate IDs and their intentions are: '+JSON.stringify(candidates)+'. context=full environment, frame-*=standard aspect, gentle-*=small edge trim. Do not claim to see a rendered crop.';
     const model=isComposition?selectedCompositionModel:cloudModel;
     const response=await piksoRequest(key,'/responses',JSON.stringify({
-      model,store:false,max_output_tokens:isStudy?1100:isComposition?1400:480,reasoning:{effort:'low'},
+      model,store:false,max_output_tokens:isStudy?1100:isComposition?(reference?1800:1400):480,reasoning:{effort:'low'},
       input:[{role:'user',content:[{type:'input_text',text:common+guidance},
         {type:'input_image',detail:isComposition?'high':'low',image_url:payload.image},
-        ...(sheet?[{type:'input_image',detail:'high',image_url:sheet}]:[])]}],
+        ...(sheet?[{type:'input_image',detail:'high',image_url:sheet}]:[]),
+        ...(reference?[{type:'input_image',detail:'high',image_url:reference.image}]:[])]}],
     }),abort.signal);
     if(!response.ok){
       if(!response.bodyUsed)await response.body?.cancel();
@@ -83,6 +90,7 @@ export async function vision(request:Request,key:string|undefined,enabled=true,o
     let notes=null;
     try{notes=parseCloudNotes(JSON.parse((text??'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')));}catch{ /* Invalid response is treated as unavailable. */ }
     if(!notes||(isStudy&&!notes.study))return reply({error:'云端结果格式异常，已保留本地建议。'},502);
+    if(!reference)delete notes.referenceFraming;
     notes.preferred=notes.preferred.filter(id=>candidates.includes(id));
     if(!isComposition){
       delete notes.crop;

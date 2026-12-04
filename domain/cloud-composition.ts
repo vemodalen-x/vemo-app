@@ -1,5 +1,5 @@
 export const compositionModel='gpt-6.2-sol';
-export const compositionSchema=3;
+export const compositionSchema=4;
 export const editorialLimit=6;
 export const editorialSheetLimit=120_000;
 export type CropBox={x:number;y:number;w:number;h:number};
@@ -12,7 +12,7 @@ export type FramingDecision={
   protect:{label:string;box:CropBox}[];
 };
 
-function readRectangle(input:unknown):CropBox|null {
+export function readRectangle(input:unknown):CropBox|null {
   if(!input||typeof input!=='object')return null;
   const value=input as Record<string,unknown>;
   const {x,y,w,h}=value;

@@ -140,3 +140,34 @@ export function referenceCrop(source:PhotoFeatures,target:FramingTarget):CropBox
   }
   return null;
 }
+
+export function stillReferenceCrop(source:PhotoFeatures,entry:ReferenceEntry,manual?:Anchor):CropBox|null{
+  const target=targetForReference(entry,manual);
+  const {focus,confidence}=source.composition;
+  if(!target||target.kind!=='anchor'||confidence<.20||focus.w*focus.h>.49)return null;
+  const ratio=entry.features.aspect/source.aspect;
+  const height=Math.min(1,1/ratio,Math.max(
+    Math.sqrt(focus.w*focus.h/((target.area??focus.w*focus.h/.76)*ratio)),
+    focus.h+.036,(focus.w+.036)/ratio,
+  ));
+  const width=height*ratio;
+  if(height<focus.h||width<focus.w||width*height<.42||width*height>.96)return null;
+  const p=center(focus);
+  const position=(at:number,extent:number,origin:number,size:number,anchor:number)=>{
+    return clamp(at-anchor*size,Math.max(0,origin+extent-size),Math.min(1-size,origin));
+  };
+  const x=position(p.x,focus.w,focus.x,width,target.anchor.x);
+  const y=position(p.y,focus.h,focus.y,height,target.anchor.y);
+  const movement=Math.hypot((p.x-x)/width-target.anchor.x,(p.y-y)/height-target.anchor.y);
+  return movement<=.19?{x,y,w:width,h:height}:null;
+}
+
+export function chooseStillReference(
+  source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,themeMembers?:readonly string[],
+):ReferenceEntry|undefined{
+  const theme=themeMembers?.length?new Set(themeMembers):undefined;
+  const available=entries.filter(entry=>isCompositionReference(entry)&&(!theme||theme.has(entry.id)));
+  const ranked=closestFramingReferences(source,available,strategy,preference);
+  if(ranked.length)return ranked[0].entry;
+  if(theme)return available.find(entry=>stillReferenceCrop(source,entry))??(available.length===1?available[0]:undefined);
+}

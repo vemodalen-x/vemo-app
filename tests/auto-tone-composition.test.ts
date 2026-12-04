@@ -154,3 +154,68 @@ test('when no rule crop can protect both narrative anchors the original stays av
   assert.equal(checked[0].id,'cloud-original');
   assert.match(checked[0].advice,/左边的人、右边的动作/);
 });
+
+const fullPortrait:PhotoFeatures={...source,aspect:2/3,composition:{...source.composition,focus:{x:.24,y:.13,w:.53,h:.77}}};
+const halfReference={
+  id:'half-reference',hash:'half-reference',name:'半身人像',thumbnail:'/half.webp',boardId:'portrait-board',boardName:'人像',
+  features:{...source,aspect:.8},
+};
+
+test('reference half-body crop preserves the head and waist while intentionally removing the lower body',()=>{
+  const plans=recommendPlans(fullPortrait,[halfReference],'balanced',{});
+  const referenceFraming={shot:'half-body' as const,fit:'crop' as const,reason:'向参考靠拢，保留头部和腰线',
+    portrait:{head:{x:.42,y:.09,w:.17,h:.14},torso:{x:.30,y:.224,w:.42,h:.315},anchorX:.43}};
+  const merged=withCloudCrop(fullPortrait,plans,{...notes,referenceFraming},halfReference);
+  assert.equal(merged[0].id,'cloud-reference');
+  assert.equal(merged[0].kind,'参考 · 半身');
+  assert.equal(merged[0].reference?.id,halfReference.id);
+  assert.ok(merged[0].box.y<.09&&merged[0].box.y+merged[0].box.h>.539&&merged[0].box.y+merged[0].box.h<.61);
+  assert.ok(Math.abs(merged[0].aspect-.8)<.001);
+  assert.ok(merged[0].box.w*merged[0].box.h<.42);
+
+  const missingWaist={...referenceFraming,portrait:{...referenceFraming.portrait,torso:{x:.30,y:.224,w:.42,h:.76}}};
+  assert.ok(withCloudCrop(fullPortrait,plans,{...notes,referenceFraming:missingWaist},halfReference)
+    .every(plan=>plan.id!=='cloud-reference'));
+  const protect=[{label:'框外的必要手势',box:{x:.6,y:.59,w:.12,h:.15}}];
+  const framing={decision:'keep' as const,reason:'建议保留重要手势',protect};
+  assert.ok(withCloudCrop(fullPortrait,plans,{...notes,referenceFraming,framing},halfReference)
+    .every(plan=>plan.id!=='cloud-reference'));
+  assert.ok(withCloudCrop(fullPortrait,plans,{...notes,referenceFraming}).every(plan=>plan.id!=='cloud-reference'));
+});
+
+test('same-size reference keeps original geometry, wider unavailable shots do not get a false match',()=>{
+  const plans=recommendPlans(fullPortrait,[halfReference],'balanced',{});
+  const fit={shot:'half-body' as const,fit:'original' as const,reason:'已经是半身'};
+  const result=withCloudCrop(fullPortrait,plans,{...notes,referenceFraming:fit},halfReference);
+  assert.deepEqual(result[0].box,{x:0,y:0,w:1,h:1});
+  assert.ok(withCloudCrop(fullPortrait,plans,{...notes,referenceFraming:{...fit,fit:'unavailable'}},halfReference)
+    .every(plan=>plan.id!=='cloud-reference'));
+});
+
+test('reference-guided composition sends one explicitly confirmed reference with the original and candidate sheet',async(t)=>{
+  const original='data:image/jpeg;base64,/9j/a';
+  const sheet='data:image/jpeg;base64,/9j/b';
+  const inspiration='data:image/jpeg;base64,/9j/c';
+  const calls:{text:string;images:string[]}[]=[];
+  const referenceFraming={shot:'half-body',fit:'original',reason:'当前取景和灵感图同为半身'};
+  t.mock.method(globalThis,'fetch',async(_url:unknown,init?:RequestInit)=>{
+    const values=JSON.parse(String(init?.body)).input[0].content;
+    calls.push({text:values[0].text,images:values.slice(1).map((item:{image_url:string})=>item.image_url)});
+    return Response.json({model:'gpt-6.2-sol',output_text:JSON.stringify({...notes,referenceFraming})});
+  });
+  const origin='https://studio.example.test';
+  const extras={reference:{image:inspiration,aspect:.8},editorialSheet:sheet,editorialHints:[{id:'edit-left',box:{x:.18,y:0,w:.82,h:1}}]};
+  const refused=await vision(compositionRequest(origin,{...extras,consent:false}),'unit-test-provider-key');
+  assert.equal(refused.status,400);
+  assert.equal(calls.length,0);
+
+  const response=await vision(compositionRequest(origin,extras),'unit-test-provider-key');
+  assert.equal(response.status,200);
+  assert.deepEqual(calls[0].images,[original,sheet,inspiration]);
+  assert.match(calls[0].text,/LAST image is a separate inspiration/);
+  assert.deepEqual((await response.json() as VisionResult).notes.referenceFraming,referenceFraming);
+
+  const single=await vision(compositionRequest(origin),'unit-test-provider-key');
+  assert.deepEqual(calls[1].images,[original]);
+  assert.equal((await single.json() as VisionResult).notes.referenceFraming,undefined);
+});

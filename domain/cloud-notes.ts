@@ -1,5 +1,7 @@
 import {readCloudCrop,readFramingDecision,type CloudCrop,type FramingDecision} from './cloud-composition';
 
+import {readReferenceFraming,type ReferenceFraming} from "./inspiration-framing";
+
 export const analysisSchema = 1;
 export const cloudModel = 'gpt-5.6-sol';
 export const cloudLimit = 300_000;
@@ -22,6 +24,7 @@ export type CloudNotes = {
   study?: PhotoStudy;
   crop?: CloudCrop;
   framing?: FramingDecision;
+  referenceFraming?: ReferenceFraming;
 };
 export function parseCloudNotes(value: unknown): CloudNotes | null {
   if(!value||typeof value!=='object')return null;
@@ -36,6 +39,7 @@ export function parseCloudNotes(value: unknown): CloudNotes | null {
     : undefined;
   const crop=readCloudCrop(raw.crop);
   const framing=readFramingDecision(raw.framing);
+  const referenceFraming=readReferenceFraming(raw.referenceFraming);
   return {...Object.fromEntries(fields.map(name=>[name,(raw[name] as string).trim().slice(0,155)])),
-    tags:words(raw.tags,8),preferred:words(raw.preferred,3),...(study ? {study} : {}),...(crop?{crop}:{}),...(framing?{framing}:{})} as CloudNotes;
+    tags:words(raw.tags,8),preferred:words(raw.preferred,3),...(study ? {study} : {}),...(crop?{crop}:{}),...(framing?{framing}:{}),...(referenceFraming?{referenceFraming}:{})} as CloudNotes;
 }

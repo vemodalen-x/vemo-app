@@ -1,6 +1,8 @@
 import {recipes} from '../film';
 import {editorialLimit,readCropBox,type CropHint} from '../../domain/cloud-composition';
-import {isFramingCompatible,referenceCrop,targetForReference,type Anchor} from './framing';
+import {shotLabels} from '../../domain/inspiration-framing';
+import {halfBodyCrop} from './portrait-framing';
+import {isFramingCompatible,referenceCrop,stillReferenceCrop,targetForReference,type Anchor} from './framing';
 import type {CloudNotes,CropBox,PhotoFeatures} from './features';
 import {preferenceBonus, rankReferences, referenceForCrop, suitableReferences, type RankedReference} from './reference-ranking';
 export {rankReferences} from './reference-ranking';
@@ -113,12 +115,13 @@ function tone(source:PhotoFeatures,match:RankedReference|undefined,preference:Pr
   return {lookId,filterReason:match?.incompatibleLight?'参考的明暗跨度较大，影调按当前光线推荐':details[lookId]};
 }
 
-export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,cloud?:CloudNotes,locked=false,manual?:Anchor):Plan[]{
+export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],strategy:Strategy,preference:Preference,cloud?:CloudNotes,locked=false,manual?:Anchor,still?:ReferenceEntry):Plan[]{
   const references=suitableReferences(rankReferences(source,entries,strategy,preference,cloud),locked);
   const original=source.aspect;
   const fixed=locked?entries[0]:undefined;
   const target=fixed&&targetForReference(fixed,manual);
-  const layoutBox=fixed&&target&&isFramingCompatible(source,fixed,target)&&referenceCrop(source,target);
+  const layoutBox=(still&&stillReferenceCrop(source,still,manual))
+    ||(fixed&&target&&isFramingCompatible(source,fixed,target)&&referenceCrop(source,target));
   const [cx,cy]=dims(source.composition.focus);
   const align:[number,number]=[cx<.5?1/3:2/3,cy<.5?1/3:2/3];
   const widest=original>=1?[[16/9,'16:9'],[3/2,'3:2'],[4/3,'4:3'],[1,'1:1']] as const
@@ -139,8 +142,8 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
   });
   const selected:typeof filtered=[];
   if(layoutBox){
-    selected.push({id:'reference-layout',kind:'参考构图',ratio:'原始比例',aspect:original,anchor:[.5,.5],
-      advice:'在保留当前画面重心区域的前提下，向参考位置收边。拍摄内容保持原样。',box:layoutBox,retention:1,fit:1});
+    selected.push({id:'reference-layout',kind:'参考构图',ratio:still?'自定义':'原始比例',aspect:original*layoutBox.w/layoutBox.h,anchor:[.5,.5],
+      advice:'按参考的画幅、重心和留白收边，保留当前画面的显著区域。',box:layoutBox,retention:1,fit:1});
   }
   const ranked=filtered.sort((a,b)=>b.fit-a.fit);
   const addDiverse=(distance:number)=>{
@@ -157,7 +160,7 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
   return selected.map(item=>{
     const match=referenceForCrop(references,source,item.box,item.aspect,used);
     if(match)used.push(match);
-    const reference=match?.entry;
+    const reference=item.id==='reference-layout'&&still?still:match?.entry;
     const fallback=hasPersonal&&reference?.boardId.startsWith('default-')&&!locked;
     const referenceReason=match?.incompatibleLight?'沿用锁定参考的构图，影调按现场光线选择'
       :match?[...(fallback?['默认灵感补位']:[]),...match.reasons.slice(0,2)].join(' · ')||undefined:undefined;
@@ -232,11 +235,27 @@ export function editorialOptions(source:PhotoFeatures,plans:Plan[]):CropHint[]{
   return options;
 }
 
-export function withCloudCrop(source:PhotoFeatures,plans:Plan[],notes:CloudNotes|undefined):Plan[]{
+export function withCloudCrop(source:PhotoFeatures,plans:Plan[],notes:CloudNotes|undefined,reference?:ReferenceEntry):Plan[]{
   if(!notes||!plans.length)return plans;
   const locked=plans[0].id==='reference-layout';
   const base=plans.find(item=>item.id!=='reference-layout')??plans[0];
   const framing=notes.framing;
+  const referenceFraming=reference?notes.referenceFraming:undefined;
+  const withReference=(box:CropBox,reason:string,label:string):Plan[]=>{
+    const themed:Plan={...base,id:'cloud-reference',kind:label,ratio:'自定义',aspect:source.aspect*box.w/box.h,
+      box,retention:visibleFocus(box,source.composition.focus),advice:reason,reference,referenceReason:'景别和主体位置',alternatives:undefined};
+    return [themed,...plans.filter(plan=>plan.id!=='reference-layout'&&!similarFrames(box,plan.box)).slice(0,2)];
+  };
+  if(referenceFraming?.fit==='original'){
+    return withReference({x:0,y:0,w:1,h:1},referenceFraming.reason,'参考 · '+shotLabels[referenceFraming.shot]);
+  }
+  if(reference&&referenceFraming?.fit==='crop'&&referenceFraming.shot==='half-body'&&referenceFraming.portrait){
+    const box=halfBodyCrop(source.aspect,reference.features.aspect,referenceFraming.portrait,framing?.protect??[]);
+    if(box&&keepsRegions(box,framing?.protect??[])
+      &&(source.composition.confidence<.22||visibleFocus(source.composition.focus,referenceFraming.portrait.torso)>=.28)){
+      return withReference(box,referenceFraming.reason,'参考 · 半身');
+    }
+  }
   const withOriginal=(advice:string,kind:string)=>{
     const original:Plan={...base,id:'cloud-original',kind,ratio:'原始比例',aspect:source.aspect,
       retention:1,box:{x:0,y:0,w:1,h:1},advice,reference:undefined,referenceReason:undefined,alternatives:undefined};
@@ -260,6 +279,9 @@ export function withCloudCrop(source:PhotoFeatures,plans:Plan[],notes:CloudNotes
     return locked||safe===plans[0]?plans:[safe,...plans.filter(plan=>plan.id!==safe.id)];
   }
   const {box,name,reason}=picked;
+  if(referenceFraming?.fit==='crop'&&referenceFraming.shot!=='half-body'){
+    return withReference(box,referenceFraming.reason,'参考 · '+shotLabels[referenceFraming.shot]);
+  }
   const aspect=source.aspect*box.w/box.h,retention=visibleFocus(box,source.composition.focus);
   const plan:Plan={id:'cloud-crop',kind:'AI · '+name,ratio:'自定义',aspect,box,retention,
     fit:.47*retention+.14*box.w*box.h,advice:reason,lookId:base.lookId,filterReason:base.filterReason};

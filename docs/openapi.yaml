@@ -46,7 +46,7 @@ paths:
     post:
       operationId: requestVision
       summary: Analyze one explicitly authorized photo or review known crop options
-      description: Maximum JSON payload is 428192 bytes. Provider timeout is 14 seconds for legacy review, 24 seconds for study, and 34 seconds for composition.
+      description: Maximum JSON payload is 528192 bytes. Provider timeout is 14 seconds for legacy review, 24 seconds for study, 34 seconds for composition, and 42 seconds for composition with a reference.
       parameters:
         - $ref: "#/components/parameters/SameOrigin"
       requestBody:
@@ -96,6 +96,16 @@ paths:
                   maxLength: 120000
                   description: Optional JPEG contact sheet of the submitted editorial hints, labeled A to F in order.
                   pattern: '^data:image/jpeg;base64,/9j/[A-Za-z0-9+/=]+$'
+                reference:
+                  type: object
+                  description: One explicitly chosen inspiration image for the same composition request.
+                  required: [image, aspect]
+                  properties:
+                    image:
+                      type: string
+                      maxLength: 100000
+                      pattern: '^data:image/jpeg;base64,/9j/[A-Za-z0-9+/=]+$'
+                    aspect: {type: number, minimum: 0.25, maximum: 4}
                 consent:
                   const: true
       responses:
@@ -322,6 +332,20 @@ components:
                 properties:
                   label: {type: string, minLength: 1, maxLength: 32}
                   box: {$ref: "#/components/schemas/NormalizedRegion"}
+        referenceFraming:
+          type: object
+          required: [shot, fit, reason]
+          properties:
+            shot: {enum: [close-up, half-body, three-quarter, full-body, environment]}
+            fit: {enum: [crop, original, unavailable]}
+            reason: {$ref: "#/components/schemas/ShortNote"}
+            portrait:
+              type: object
+              required: [head, torso]
+              properties:
+                head: {$ref: "#/components/schemas/NormalizedRegion"}
+                torso: {$ref: "#/components/schemas/NormalizedRegion"}
+                anchorX: {type: number, minimum: 0.25, maximum: 0.75}
         crop:
           type: object
           required: [name, reason, box]

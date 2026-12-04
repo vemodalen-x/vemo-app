@@ -9,9 +9,9 @@ import {isCompositionReference,isDefaultReference,rankFramingReferences,targetFo
 import type {CloudNotes} from './features';
 import './copilot.css';
 
-export default function LibraryPanel({entries,themes,working,preference,capture,onCapture,onShoot,onNotes,onFeedback,onThemeChange,cloudAllowed}: {
+export default function LibraryPanel({entries,themes,working,preference,capture,onCapture,onShoot,onCompose,onNotes,onFeedback,onThemeChange,cloudAllowed}: {
   entries:ReferenceEntry[];themes:Theme[];working:boolean;preference:Preference;capture:CaptureSettings;
-  onCapture:(value:CaptureSettings)=>void;onShoot?:(value:CaptureSettings)=>void;onNotes:(entry:ReferenceEntry,notes:CloudNotes)=>void;onFeedback:()=>void;onThemeChange:()=>void;cloudAllowed:boolean;
+  onCapture:(value:CaptureSettings)=>void;onShoot?:(value:CaptureSettings)=>void;onCompose?:(value:CaptureSettings)=>void;onNotes:(entry:ReferenceEntry,notes:CloudNotes)=>void;onFeedback:()=>void;onThemeChange:()=>void;cloudAllowed:boolean;
 }){
   const [edits,setEdits]=useState<Awaited<ReturnType<typeof loadThemeEdits>>>({});
   const [selected,setSelected]=useState('');
@@ -61,12 +61,13 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
     }catch(error){if(!controller.signal.aborted)setNotice(error instanceof Error?error.message:'云端复核暂时失败。');}
     finally{if(job.current===controller)job.current=null;if(!controller.signal.aborted)setBusy(false);}
   }
-  function applyReference(shoot=false){
+  function applyReference(action?:'shoot'|'compose'){
     if(!photo||!theme)return;
     const setting={...capture,theme:theme.id,reference:photo.id,anchor};
-    if(shoot&&onShoot){onShoot(setting);return;}
+    if(action==='shoot'&&onShoot){onShoot(setting);return;}
+    if(action==='compose'&&onCompose){onCompose(setting);return;}
     onCapture(setting);
-    setNotice('构图参考已锁定。下次取景会沿用这张图。');
+    setNotice('构图参考已锁定。打开构图工具或取景时会沿用这张图。');
   }
   if(!theme)return <p className="copilot-status" role="status">{working?'正在索引参考图。你可以先拍照或继续调色。':'暂无可用参考。请在「我的灵感」中添加图片。'}</p>;
   return <section className="copilot-body" aria-label="审美主题">
@@ -96,7 +97,8 @@ export default function LibraryPanel({entries,themes,working,preference,capture,
       <p>{aim?.manual?'构图目标采用你标记的重心。':aim?.kind==='line'?'可借用横线在画面中的位置。':aim?'可借用画面的重心和留白。':'选一个重心位置，即可为这张图建立取景目标。'}</p>
       {photo.cloud&&<p>{photo.cloud.scene} · {photo.cloud.subject} · {photo.cloud.lighting} · {photo.cloud.style}</p>}
       <div className="dual">
-        {onShoot&&<button className="primary" type="button" onClick={()=>applyReference(true)}>按这张图取景</button>}
+        {onShoot&&<button className="primary" type="button" onClick={()=>applyReference('shoot')}>按这张图取景</button>}
+        {onCompose&&<button className="secondary" type="button" onClick={()=>applyReference('compose')}>用这张参考构图</button>}
         <button className="secondary" type="button" onClick={()=>applyReference()}>{capture.reference===photo.id?'保存参考设置':'设为外拍参考'}</button>
         <button className="secondary" type="button" aria-expanded={marking} onClick={()=>setMarking(!marking)}>{marking?'关闭标记':'标记参考重心'}</button>
         {aim?.manual&&<button className="secondary" type="button" onClick={()=>{

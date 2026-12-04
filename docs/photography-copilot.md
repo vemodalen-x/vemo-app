@@ -81,3 +81,13 @@ npm run build
 - [Grid Anchor Based Approach，CVPR 2019](https://openaccess.thecvf.com/content_CVPR_2019/papers/Zeng_Reliable_and_Efficient_Image_Cropping_A_Grid_Anchor_Based_Approach_CVPR_2019_paper.pdf)讨论了同图多解、裁剪保留区与去除区，支持先出多组几何候选再比较。[Composing Photos Like a Photographer，CVPR 2021](https://openaccess.thecvf.com/content/CVPR2021/html/Hong_Composing_Photos_Like_a_Photographer_CVPR_2021_paper.html)验证了对构图原则显式建模的价值。这里复用原则与候选设计，仍使用现有浏览器分析和云模型。
 
 验证使用库内真实照片和实际 Pikso 接口。调整候选生成后，宠物样片采用下缘收边，保留左侧视线空间和两只前爪。城市样片采用左缘收边，保留主建筑窗格、红砖招牌与右侧车辆。雨夜样片用于检查人物、伞和街道纵深的保护逻辑。这组样片用于检查链路与故事元素保留，尚未进行人工盲评。
+
+### 用灵感图对齐景别
+
+照片构图面板优先采用用户锁定的参考。自动模式先在选定主题中以构图相似度检索，未选择主题时检索全部可用参考。参考可在构图面板更换，也可由灵感库直接带入。低信心场景可保留无参考的本地方案。
+
+用户确认后，原图、候选拼图和一张最多 480 px 的灵感图通过同一次 Pikso GPT‑6.2 Sol 请求分析。模型区分特写、半身、四分之三身、全身和环境构图，比较取景范围及主体位置。半身方案使用模型描述的原图头部与肩腰范围，结合参考画幅和主体水平位置，由浏览器计算裁剪框。浏览器检查头部留白、肩宽、腰线合理性及重要手势。接近或已符合参考景别时保留原幅，原图缺少更宽景别所需信息时给出原因。浏览器按原图、参考图内容和模型版本缓存分析结果，构图始终直接从原图截取。
+
+[OpenAI 的图像输入说明](https://developers.openai.com/api/docs/guides/images-vision?api-mode=responses)指出视觉模型有精确空间定位限制，因而这里用模型标记可见区域，再用确定性约束求解和验证裁剪框。
+
+实测使用[昆士兰州立图书馆全身肖像](https://commons.wikimedia.org/wiki/File:StateLibQld_2_206921_Woman_posing_for_a_studio_portrait,_1900-1910.jpg)和库内 Cameron 半身肖像。全身原图成功生成保留头顶、上胯和扶桌手势的半身框。同一底片的一张胸部以上特写返回无法裁到腰部，并保留原幅。该次检验覆盖请求、可实现性判定和可用裁剪，样片并非人像质量评估集。

@@ -42,13 +42,13 @@
 }
 ```
 
-`image` 最多 300,000 个字符，服务端读取上限为 428,192 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。配额与成片共享 D1 帐本，测试站默认每日 80 单位、每网络每日 12 单位、最多四个并发。
+`image` 最多 300,000 个字符，服务端读取上限为 528,192 字节。候选 ID 只接受小写字母、数字、冒号和连字符，单项 1–30 字符，至多使用三项。Provider 输出包括 `scene`、`subject`、`lighting`、`style`、`composition`、`tags` 和 `preferred`。文本长度可被截断，`preferred` 只能包含提交的候选 ID。Worker 的上游超时是 14 秒。配额与成片共享 D1 帐本，测试站默认每日 80 单位、每网络每日 12 单位、最多四个并发。
 
 ### Pikso 构图建议
 
-传 `purpose: "composition"`、`consent: true`、缩小的 JPEG、原图宽高比 `aspect` 和至多三个规则候选 `cropHints`。新版可附至多六个 `editorialHints` 和一张 `editorialSheet`。后者是从同一张照片制作的 A–F 候选缩略图拼图，上限为 120,000 字符。拼图可省略，模型仍能读取候选坐标。每个候选包含 `id` 与 `box: {x,y,w,h}`。所有坐标相对完整原图归一化。
+传 `purpose: "composition"`、`consent: true`、缩小的 JPEG、原图宽高比 `aspect` 和至多三个规则候选 `cropHints`。新版可附至多六个 `editorialHints` 和一张 `editorialSheet`。后者是从同一张照片制作的 A–F 候选缩略图拼图，上限为 120,000 字符。拼图可省略，模型仍能读取候选坐标。每个候选包含 `id` 与 `box: {x,y,w,h}`。所有坐标相对完整原图归一化。可带 `reference: {image, aspect}`，提交用户确认的唯一一张灵感参考。参考 JPEG data URL 最长 100,000 字符，画幅比在 0.25 到 4，照片与参考同一次发送。照片在第一位，参考图在末位，若有候选拼图则置于两者之间。
 
-Pikso `/v1/responses` 默认使用 `gpt-6.2-sol`。一次用户确认对应一次云请求与一次工作台配额预留，上游窗口 34 秒。页面显示实际模型。`GET /api/copilot/config` 返回启用的 `compositionModel`，由 `LUMA_COMPOSITION_MODEL` 配置。缓存区分照片、候选几何、构图版本和模型。
+Pikso `/v1/responses` 默认使用 `gpt-6.2-sol`。一次用户确认对应一次云请求与一次工作台配额预留，上游窗口普通构图 34 秒、灵感参考构图 42 秒。页面显示实际模型。`GET /api/copilot/config` 返回启用的 `compositionModel`，由 `LUMA_COMPOSITION_MODEL` 配置。缓存区分照片、候选几何、构图版本和模型。
 
 | 字段 | 含义 |
 |---|---|
@@ -58,6 +58,7 @@ Pikso `/v1/responses` 默认使用 `gpt-6.2-sol`。一次用户确认对应一�
 | `notes.framing.protect` | 至多三个不可缺失的局部区域，各含 `label` 与 `box` |
 | `notes.crop` | 可选的自定义框，含 `name`、`reason` 和 `box` |
 | `notes.preferred` | 原有规则候选的排序，仅接受 `candidates` 中的 ID |
+| `notes.referenceFraming` | 仅有参考图时返回。包含景别 `shot`、适配结论 `fit` 和原因 `reason`。半身裁剪可附原图的头部、肩到腰部坐标和参考的水平重心 |
 
 浏览器复核新框与原图的面积比、输出画幅、显著区覆盖、连贯横线、模型标出的必要区域，以及与现有候选的重合与边缘差异。自定义框通过才采用，安全的编辑候选可补位。模型建议或关键区域校验需要保留原幅时，会显示独立的原幅方案。用户锁定的参考方案继续排在首位。旧客户端仍可读取原有的 `notes.crop` 与 `notes.preferred`。网络错误和低可信结果会保留本地操作。
 
