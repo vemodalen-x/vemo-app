@@ -1,5 +1,6 @@
 import type {Adjust, Recipe} from './film';
 import {grade} from './pixels';
+import {darkroomActive,type Darkroom} from '../domain/darkroom';
 import ExportWorker from './grade-export.worker?worker';
 import type {PhotoExportRequest} from './grade-export.worker';
 
@@ -10,7 +11,8 @@ export function encodeJpeg(canvas: HTMLCanvasElement, quality = .94) {
 }
 
 export async function renderGradedJpeg(source: HTMLCanvasElement, recipe: Recipe, adjustment: Adjust,
-  quality = .94, maxBytes?: number) {
+  quality = .94, maxBytes?: number, workflow?:Darkroom, previewEdge?:number) {
+  const darkroom=darkroomActive(workflow)?workflow:undefined;
   if (typeof Worker === 'function' && typeof OffscreenCanvas === 'function' && typeof createImageBitmap === 'function') {
     let worker: Worker | undefined;
     let bitmap: ImageBitmap | undefined;
@@ -19,7 +21,7 @@ export async function renderGradedJpeg(source: HTMLCanvasElement, recipe: Recipe
       worker = new ExportWorker();
       const active = worker;
       bitmap = await createImageBitmap(source);
-      const request: PhotoExportRequest = {bitmap, recipe, adjustment, quality, maxBytes};
+      const request: PhotoExportRequest = {bitmap, recipe, adjustment, quality, maxBytes, darkroom, previewEdge};
       const result = await new Promise<Blob | null>(resolve => {
         active.onmessage = event => resolve(event.data instanceof Blob ? event.data : null);
         active.onerror = () => resolve(null);
@@ -36,8 +38,12 @@ export async function renderGradedJpeg(source: HTMLCanvasElement, recipe: Recipe
       worker?.terminate();
     }
   }
-  const target = document.createElement('canvas');
-  grade(source, target, recipe, adjustment);
-  const blob = await encodeJpeg(target, quality);
-  return maxBytes && blob.size > maxBytes ? encodeJpeg(target, .84) : blob;
+  const target=document.createElement('canvas');
+  let rendered=target;
+  if(darkroom){
+    const {renderDarkroom}=await import('./darkroom/render');
+    rendered=renderDarkroom(source,source.width,source.height,document.createElement('canvas'),target,recipe,adjustment,darkroom,previewEdge);
+  }else grade(source,target,recipe,adjustment);
+  const blob = await encodeJpeg(rendered, quality);
+  return maxBytes && blob.size > maxBytes ? encodeJpeg(rendered, .84) : blob;
 }

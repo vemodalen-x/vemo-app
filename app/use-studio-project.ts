@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createProject, gradeOf, moveHistory, newProject, remember, sameGrade, saveProject, type Project, type ProjectGrade } from './project-store';
+import type {Darkroom} from '../domain/darkroom';
 import type { Adjust, Recipe } from '../domain/film';
 
 export function useStudioProject(report: (message: string) => void) {
@@ -77,8 +78,8 @@ export function useStudioProject(report: (message: string) => void) {
     timer.current = setTimeout(flush, 220);
   }, [flush]);
 
-  const setGrade = useCallback((recipe: Recipe, adjustment: Adjust, group?: string, rememberChange = true) => {
-    const grade = gradeOf(recipe, adjustment);
+  const setGrade = useCallback((recipe: Recipe, adjustment: Adjust, group?: string, rememberChange = true, darkroom?:Darkroom) => {
+    const grade = gradeOf(recipe, adjustment, darkroom);
     const now = Date.now();
     const coalesce = !!group && lastEdit.current?.group === group && now - lastEdit.current.time < 480;
     lastEdit.current = group ? { group, time: now } : null;

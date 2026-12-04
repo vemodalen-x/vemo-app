@@ -1,9 +1,11 @@
 import { adaptiveRecipe, recipes, type Adjust, type Recipe } from '../domain/film';
+import { darkroomActive, readDarkroom, type Darkroom } from '../domain/darkroom';
 import { checkPhotoFile } from './photo-file';
 
 export type ProjectGrade = {
   recipeId: string;
   adjustment: Adjust;
+  darkroom?: Darkroom;
   adaptive?: Pick<Recipe, 'name' | 'en' | 'contrast' | 'saturation' | 'warmth' | 'split' | 'lift'>;
 };
 export type EditHistory = { past: ProjectGrade[]; future: ProjectGrade[] };
@@ -24,8 +26,8 @@ const snapshotLimit = 20;
 const backupLimit = 36 * 1024 * 1024;
 const projectLimit = 100;
 
-export function gradeOf(recipe: Recipe, adjustment: Adjust): ProjectGrade {
-  return { recipeId: recipe.id, adjustment, ...(recipe.id === adaptiveRecipe.id ? { adaptive: {
+export function gradeOf(recipe: Recipe, adjustment: Adjust, darkroom?:Darkroom): ProjectGrade {
+  return { recipeId: recipe.id, adjustment, ...(darkroomActive(darkroom)?{darkroom}:{}), ...(recipe.id === adaptiveRecipe.id ? { adaptive: {
     name: recipe.name, en: recipe.en, contrast: recipe.contrast, saturation: recipe.saturation,
     warmth: recipe.warmth, split: recipe.split, lift: recipe.lift,
   } } : {}) };
@@ -39,6 +41,7 @@ export function recipeOf(grade: ProjectGrade): Recipe | undefined {
 export function sameGrade(a: ProjectGrade, b: ProjectGrade) {
   return a.recipeId === b.recipeId && a.adjustment.exposure === b.adjustment.exposure
     && a.adjustment.strength === b.adjustment.strength && a.adjustment.temp === b.adjustment.temp
+    && JSON.stringify(a.darkroom) === JSON.stringify(b.darkroom)
     && JSON.stringify(a.adaptive) === JSON.stringify(b.adaptive);
 }
 
@@ -163,7 +166,8 @@ function parseGrade(value: unknown): ProjectGrade | null {
   if (!isRecord(value) || typeof value.recipeId !== 'string' || !isRecord(value.adjustment)) return null;
   const { strength, exposure, temp } = value.adjustment;
   if (!within(strength, 0, 100) || !within(exposure, -1, 1) || !within(temp, -100, 100)) return null;
-  const base = { recipeId: value.recipeId, adjustment: { strength, exposure, temp } };
+  const darkroom=readDarkroom(value.darkroom);
+  const base = { recipeId: value.recipeId, adjustment: { strength, exposure, temp },...(darkroomActive(darkroom)?{darkroom}:{}) };
   if (!recipeOf(base)) return null;
   if (base.recipeId !== adaptiveRecipe.id || !isRecord(value.adaptive)) return base;
   const { name, en, contrast, saturation, warmth, split, lift } = value.adaptive;

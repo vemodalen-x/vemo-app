@@ -1,5 +1,7 @@
 # Luma Studio · 影调工作台
 
+[Open the live workbench](https://blackpic.pikso.art/) · [Film darkroom workflow](docs/film-darkroom.md)
+
 A browser based photographic color workbench. Visitors can upload a photo, inspect the recommendation, preview and download the graded image or a 33³ sRGB `.cube` LUT, then request an AI interpretation through the server side Pikso edit endpoint. The filter library includes paired original/graded photographs; inspiration boards are stored locally in the visitor's browser.
 
 ## Requirements

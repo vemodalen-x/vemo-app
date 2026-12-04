@@ -1,0 +1,44 @@
+.darkroom-mode{display:flex;gap:5px;margin:12px 14px 0;background:#121820;border:1px solid #39414e;padding:4px;border-radius:11px}
+.darkroom-mode button{flex:1;min-width:0;min-height:40px;color:#aab5c7;border-radius:8px;display:flex;gap:7px;padding:4px 8px;align-items:center;justify-content:center;font-size:.9rem}
+.darkroom-mode button[aria-pressed=true]{background:#2d394d;color:#e8efff;box-shadow:inset 0 0 0 1px #7891b755}
+.darkroom-mode button svg{width:16px;flex:none}
+.darkroom-panel{padding:15px;display:grid;gap:12px;color:#e7ecf6;min-width:0}
+.darkroom-intro{background:linear-gradient(135deg,#342622,#212837 70%);border:1px solid #6c5548;border-radius:12px;display:grid;gap:10px;padding:12px}
+.darkroom-intro h3,.darkroom-intro button{display:flex;gap:7px;align-items:center}
+.darkroom-intro h3 svg{color:#ebbb91}
+.darkroom-intro h3{font-weight:640;font-size:1.05rem;margin-bottom:5px}
+.darkroom-intro p,.darkroom-section p,.darkroom-stock-note{font-size:.875rem;line-height:1.5;color:#b6c0d1}
+.darkroom-intro button{justify-self:start;min-height:38px;color:#f7d7ba}
+.darkroom-steps{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.darkroom-steps button{width:100%;display:flex;justify-content:flex-start;align-items:center;gap:6px;min-height:38px;padding:4px 7px;background:#212631;border:1px solid #3b4658;border-radius:7px;color:#c2ccdd;font-size:.82rem;text-align:left}
+.darkroom-steps span{font-variant-numeric:tabular-nums;color:#9aabca}
+.darkroom-steps button[aria-pressed=true]{background:#394a67;border-color:#9cb9ea;color:white}
+.darkroom-steps button svg{margin-left:auto;flex:none;color:#e5b997}
+.darkroom-section{border:1px solid #3c4555;background:#1c212b;border-radius:10px;padding:11px;min-width:0;display:grid;gap:10px}
+.darkroom-section h4{font-weight:650;font-size:.98rem;margin-bottom:3px}
+.darkroom-range{display:grid;gap:5px;min-width:0}
+.darkroom-range>span,.darkroom-panel footer{display:flex;justify-content:space-between;gap:7px;align-items:center}
+.darkroom-range>span{font-size:.875rem}
+.darkroom-range output,.darkroom-panel footer span{color:#c4b29f;font-variant-numeric:tabular-nums;font-size:.81rem;white-space:nowrap}
+.darkroom-range input{width:100%;min-height:23px;margin:0;accent-color:#b6c8ff}
+.darkroom-select{display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:.875rem}
+.darkroom-select select{min-width:0;max-width:70%;font:inherit;color:#e2ebff;background:#252e3d;border:1px solid #505e74;border-radius:6px;min-height:37px;padding:4px}
+.darkroom-film-options,.darkroom-picker-controls{display:flex;flex-wrap:wrap;gap:5px}
+.darkroom-film-options button,.darkroom-picker-controls button{padding:5px 8px;min-height:36px;border:1px solid #4c5360;background:#282d39;border-radius:8px;font-size:.82rem}
+.darkroom-film-options button[aria-pressed=true],.darkroom-picker-controls button[aria-pressed=true]{background:#45382f;border-color:#be9978;color:#ffe3cb}
+.darkroom-actions,.darkroom-picker,.darkroom-picker details[open]{display:grid;gap:8px}
+.darkroom-picker summary{font-size:.8rem;color:#aebbce;cursor:pointer}
+.darkroom-map{position:relative;width:100%;max-width:100%;display:block;justify-self:center;border:0;padding:0;border-radius:6px;overflow:hidden;cursor:crosshair;background:#10131a}
+.darkroom-map canvas{display:block;width:100%;height:100%}
+.darkroom-zone,.darkroom-sample-marker{position:absolute;transform:translate(-50%,-50%);pointer-events:none;border-radius:50%;border:1px solid #fff4dc;box-shadow:0 0 0 1px #170c06;background:#fac48f25}
+.darkroom-sample-marker{width:14px;height:14px;border-color:#91e8ff;border-width:2px;background:#22698766}
+.darkroom-actions button{width:100%;min-height:42px}
+.darkroom-panel footer button{display:flex;align-items:center;gap:6px;min-height:35px}
+@media(max-width:760px){
+ .darkroom-mode button,.darkroom-intro button,.darkroom-steps button,.darkroom-film-options button,.darkroom-picker-controls button{min-height:44px}
+ .darkroom-range input{min-height:30px}
+ .darkroom-panel{padding-inline:12px}
+}
+.photo-stage.darkroom-stage{aspect-ratio:clamp(.75,var(--photo-ratio),2.39);max-height:72svh;margin-inline:auto}
+.viewer.expanded .photo-stage.darkroom-stage{aspect-ratio:auto;max-height:none;margin-inline:0}
+@media(max-width:760px){.photo-stage.darkroom-stage{max-height:52svh}}

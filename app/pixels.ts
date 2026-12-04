@@ -1,5 +1,7 @@
 import {type Recipe,type Adjust} from './film';
 import {lookup} from './luts/bank';
+import type {Darkroom} from '../domain/darkroom';
+import {filmColors,sceneColors} from './darkroom/pixels';
 export function canvasOf(image:CanvasImageSource,w:number,h:number,max:number) {
   const scale=Math.min(1,max/Math.max(w,h)), c=document.createElement('canvas');
   c.width=Math.max(1,Math.round(w*scale)); c.height=Math.max(1,Math.round(h*scale));
@@ -127,16 +129,21 @@ export function gradePixels(d: Uint8ClampedArray, r: Recipe, adj: Adjust) {
     d[i]=mapped[0];d[i+1]=mapped[1];d[i+2]=mapped[2];
   }
 }
-export function currentCube(recipe: Recipe, adjustment: Adjust) {
+export function currentCube(recipe: Recipe, adjustment: Adjust, darkroom?:Darkroom) {
   const render=gradeTransform(recipe,adjustment), mapped=new Float64Array(3);
+  const before=darkroom&&sceneColors(darkroom), after=darkroom&&filmColors(darkroom);
   const title=recipe.en.replace(/["\r\n]/g,'');
   const lines=['TITLE "'+title+' '+adjustment.strength+'%"',
     '# sRGB to sRGB. Active strength, exposure and temperature are baked in.',
+    ...(darkroom?['# Global darkroom color included. Spatial effects and resizing are JPG-only.']:[]),
     'LUT_3D_SIZE 33','DOMAIN_MIN 0.0 0.0 0.0','DOMAIN_MAX 1.0 1.0 1.0'];
   for(let b=0;b<33;b++){
     for(let g=0;g<33;g++){
       for(let r=0;r<33;r++){
-        render(r*255/32,g*255/32,b*255/32,mapped);
+        mapped[0]=r*255/32;mapped[1]=g*255/32;mapped[2]=b*255/32;
+        before?.(mapped);
+        render(mapped[0],mapped[1],mapped[2],mapped);
+        after?.(mapped);
         lines.push(Array.from(mapped,value=>(value/255).toFixed(7)).join(' '));
       }
     }

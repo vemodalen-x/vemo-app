@@ -27,6 +27,8 @@ import {getGenerationStatus} from './api-client';
 import {awaitGeneration,downloadGeneration,forgetGeneration,GenerationError,loadGeneration,rememberGeneration,submitGeneration,type SavedGeneration} from './generation-session';
 import {ProjectPanel} from './project-panel';
 import {finishOptions,type Finish,type FinishRevision} from '../domain/ai-finish';
+import {darkroomActive,darkroomFrame,neutralDarkroom,readDarkroom,type Darkroom} from '../domain/darkroom';
+import './darkroom/darkroom.css';
 import type {FinishReview} from '../domain/finish-review';
 import type {GenerationJob} from '../domain/api-contract';
 import {gradeOf,listProjects,readProjectImage,recipeOf,type Project,type ProjectGrade} from './project-store';
@@ -37,6 +39,9 @@ import {isDefaultReference} from './copilot/framing';
 import './copilot/copilot.css';
 import {defaultGenerationPreset,generationPresets,generationSize,maxGenerationInputBytes,type GenerationPreset} from './generation-settings';
 type DemoSelection={look:Recipe;sample:LookExample};
+const DarkroomPanel=lazy(()=>import('./darkroom/panel'));
+const DarkroomPreview=lazy(()=>import('./darkroom/preview'));
+const DarkroomFramePreview=lazy(()=>import('./darkroom/preview').then(module=>({default:module.DarkroomFramePreview})));
 const CompositionPanel=lazy(()=>import('./copilot/CompositionPanel'));
 const LibraryPanel=lazy(()=>import('./copilot/LibraryPanel'));
 const InspirationLibrary=lazy(()=>import('./inspiration-library').then(module=>({default:module.InspirationLibrary})));
@@ -92,6 +97,12 @@ export default function Studio(){
  const initialDemo=useRef<DemoSelection|undefined>(undefined);
  const referenceInput=useRef<HTMLInputElement>(null),referenceRevision=useRef(0);
  const [analysis,setAnalysis]=useState<ReturnType<typeof inspect>|null>(null),[adj,setAdj]=useState<Adjust>(defaults),[compare,setCompare]=useState(false),[split,setSplit]=useState(50),[wide,setWide]=useState(false),[drag,setDrag]=useState(false);
+ const [darkroom,setDarkroom]=useState<Darkroom>(neutralDarkroom);
+ const [darkroomOpen,setDarkroomOpen]=useState(false);
+ const darkroomApplied=darkroomActive(darkroom);
+ const framed=darkroomApplied&&(darkroom.ratio!=='original'||!!darkroom.rotate||!!darkroom.stretch);
+ const frame=photo&&darkroomApplied?darkroomFrame(photo.canvas.width,photo.canvas.height,darkroom):undefined;
+ const appliedLabel=darkroomApplied?'暗房成片':'LUT 应用图';
  const [dialog,setDialog]=useState<Dialog>(null),[busy,setBusy]=useState(false),[ready,setReady]=useState<boolean|null>(null),[output,setOutput]=useState<AIResult|null>(null),[notice,setNotice]=useState(''),[jobError,setJobError]=useState(''),[loading,setLoading]=useState(false);
  const [shotPlan,setShotPlan]=useState<Plan|null>(null);
  const [shotAccepted,setShotAccepted]=useState(false);
@@ -107,19 +118,19 @@ export default function Studio(){
  const [finishReview,setFinishReview]=useState<{url:string;value:FinishReview}|null>(null);
  const assessment=finishReview?.url===output?.url?finishReview?.value:undefined;
  useEffect(()=>{
-   if(dialog!=='generation'||!photo||!output)return;
+   if(dialog!=='generation'||!photo||!output||darkroomApplied)return;
    let current=true;
    void import('./finish-review-client').then(module=>module.reviewRenderedFinish(photo.small,output.url,recipe,adj))
      .then(value=>{if(current)setFinishReview({url:output.url,value});}).catch(()=>{});
    return()=>{current=false;};
- },[dialog,photo,output,recipe,adj]);
+ },[dialog,photo,output,recipe,adj,darkroomApplied]);
  const input=useRef<HTMLInputElement>(null),version=useRef(0),jobLock=useRef(false),gradeVersion=useRef(0),dragDepth=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
- const selected=recipe.id,preset=!!photo?.sample&&selected==='warm'&&adj.strength===75&&adj.temp===0&&adj.exposure===0;
+ const selected=recipe.id,preset=!darkroomApplied&&!!photo?.sample&&selected==='warm'&&adj.strength===75&&adj.temp===0&&adj.exposure===0;
  const say=useCallback((message:string)=>{setNotice(message);if(timer.current)clearTimeout(timer.current);timer.current=setTimeout(()=>setNotice(''),4600);},[]);
  const projects = useStudioProject(say);
  const {activate:activateProject, setGrade:setProjectGrade, undoRedo}=projects;
- const gradeRef=useRef({recipe,adjustment:adj});
- gradeRef.current={recipe,adjustment:adj};
+ const gradeRef=useRef({recipe,adjustment:adj,darkroom});
+ gradeRef.current={recipe,adjustment:adj,darkroom};
  useEffect(()=>()=>{if(timer.current)clearTimeout(timer.current)},[]);
  useEffect(()=>()=>{if(baseUrl.startsWith('blob:'))URL.revokeObjectURL(baseUrl)},[baseUrl]);
  const load=useCallback(async(file?:File,startOriginal=false,demo?:DemoSelection,cameraLook?:CameraLook,plan?:Plan,stored?:Project,importing=false,sceneId?:string)=>{
@@ -137,8 +148,11 @@ export default function Studio(){
    manualLook.current=!!cameraLook;
    if(cameraLook){setRecipe(cameraLook.recipe);setAdj(cameraLook.adjustment);}
    const grade=cameraLook??{recipe:baseRecipes[0],adjustment:defaults};
-   gradeRef.current=grade;
-   activateProject(file,gradeOf(grade.recipe,grade.adjustment),stored,importing,sceneId);
+   const nextDarkroom=readDarkroom(stored?.grade.darkroom)??neutralDarkroom;
+   gradeRef.current={...grade,darkroom:nextDarkroom};
+   setDarkroom(nextDarkroom);
+   if(stored)setDarkroomOpen(darkroomActive(nextDarkroom));
+   activateProject(file,gradeOf(grade.recipe,grade.adjustment,nextDarkroom),stored,importing,sceneId);
    setBaseUrl(originalPreview?URL.createObjectURL(originalPreview):url);
    setPhoto({original:file??url,canvas,small,width:img.naturalWidth,height:img.naturalHeight,file:file?.name??(demo?demo.look.id+'.webp':'ALPINE_001.JPG'),sample:!file&&!demo,sourceOnly:startOriginal,sceneId:!file&&!demo?'s1':stored?.sceneId??sceneId,demo});
    setShotPlan(plan??null);setShotAccepted(false);
@@ -267,9 +281,9 @@ export default function Studio(){
      gradeVersion.current++;
      const nextRecipe=demo?.look??top.look;
      const nextAdjustment={...defaults,strength:demo?.sample.strength??(photo.sourceOnly&&!reference&&!pinned?0:top.strength)};
-     gradeRef.current={recipe:nextRecipe,adjustment:nextAdjustment};
+     gradeRef.current={recipe:nextRecipe,adjustment:nextAdjustment,darkroom:gradeRef.current.darkroom};
      setRecipe(nextRecipe);setAdj(nextAdjustment);
-     setProjectGrade(nextRecipe,nextAdjustment,undefined,false);
+     setProjectGrade(nextRecipe,nextAdjustment,undefined,false,gradeRef.current.darkroom);
      setOutput(null);setJobError('');
    };
 
@@ -299,16 +313,16 @@ export default function Studio(){
    return ()=>{active=false;worker?.terminate()};
  },[photo,reference,bankReady,personal,mode,pinned,studioOpened,setProjectGrade]);
  useEffect(()=>{if(!wide)return;const handler=(e:KeyboardEvent)=>{if(e.key==='Escape')setWide(false)};window.addEventListener('keydown',handler);const old=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',handler);document.body.style.overflow=old}},[wide]);
- const applyGrade=useCallback((nextRecipe:Recipe,adjustment:Adjust,rememberChange=true,group?:string)=>{
+ const applyGrade=useCallback((nextRecipe:Recipe,adjustment:Adjust,rememberChange=true,group?:string,nextDarkroom=gradeRef.current.darkroom)=>{
    manualLook.current=true;gradeVersion.current++;
-   gradeRef.current={recipe:nextRecipe,adjustment};
-   setRecipe(nextRecipe);setAdj(adjustment);setOutput(null);setJobError('');
-   if(rememberChange)setProjectGrade(nextRecipe,adjustment,group);
+   gradeRef.current={recipe:nextRecipe,adjustment,darkroom:nextDarkroom};
+   setRecipe(nextRecipe);setAdj(adjustment);setDarkroom(nextDarkroom);setOutput(null);setJobError('');
+   if(rememberChange)setProjectGrade(nextRecipe,adjustment,group,true,nextDarkroom);
  },[setProjectGrade]);
  const historyStep=useCallback((direction:'undo'|'redo')=>{
    const state=undoRedo(direction);
    const nextRecipe=state&&recipeOf(state);
-   if(state&&nextRecipe)applyGrade(nextRecipe,state.adjustment,false);
+   if(state&&nextRecipe)applyGrade(nextRecipe,state.adjustment,false,undefined,state.darkroom??neutralDarkroom);
  },[undoRedo,applyGrade]);
  useEffect(()=>{
    if(tab!=='studio'||dialog)return;
@@ -326,6 +340,10 @@ export default function Studio(){
    const keys=Object.keys(patch);
    applyGrade(recipe,{...adjustment,...patch},true,keys.length===1?keys[0]:undefined);
  };
+ const changeDarkroom=(patch:Partial<Darkroom>,group?:string)=>{
+   const current=gradeRef.current;
+   applyGrade(current.recipe,current.adjustment,true,group&&'darkroom:'+group,{...current.darkroom,...patch});
+ };
  const pick=(r:Recipe,strength=defaults.strength)=>{
    applyGrade(r,{...defaults,strength});
    go('studio');
@@ -336,9 +354,9 @@ export default function Studio(){
    exportLock.current=true;
    setExporting(true);
    try{
-     const blob=await renderGradedJpeg(photo.canvas,recipe,adj);
+     const blob=await renderGradedJpeg(photo.canvas,recipe,adj,.94,undefined,darkroom);
      saveBlob(blob,'Luma-'+photo.file.replace(/\.[^.]+$/,'')+'-'+recipe.en.replaceAll(' ','-')+'.jpg');
-     say('滤镜照片已导出');
+     say(darkroomApplied?'暗房成片已导出':'滤镜照片已导出');
      if(copilot.flags.library)void import('./copilot/index').then(store=>store.recordFeedback('export',recipe.id)).then(copilot.refreshFeedback).catch(()=>{});
    }catch{say('导出失败，请重试。');}
    finally{exportLock.current=false;setExporting(false);}
@@ -381,9 +399,9 @@ export default function Studio(){
    setReference(null);
  };
  const exportLook=()=>{
-   const text=currentCube(recipe,adj);
+   const text=currentCube(recipe,adj,darkroomApplied?darkroom:undefined);
    saveBlob(new Blob([text],{type:'text/plain;charset=utf-8'}),recipe.name+'-'+adj.strength+'.cube');
-   say('已导出 33³ sRGB LUT');
+   say(darkroomApplied?'已导出暗房全局色彩 LUT':'已导出 33³ sRGB LUT');
  };
  const visibleLibrary=(bankReady?recipes:[...socialRecipes,...baseRecipes]).filter(look=>{
    if(libraryFamily==='all')return true;
@@ -422,7 +440,7 @@ export default function Studio(){
  };
  const openAI=()=>{if(ready===false)setReady(null);setJobError('');setPair(output?'lut-ai':'original-lut');setDialog('generation');};
  const projectKey=projects.project?.id??(typeof photo?.original==='string'?'built-in:'+photo.original:'unsaved');
- const fingerprint=JSON.stringify(gradeOf(recipe,adj));
+ const fingerprint=JSON.stringify(gradeOf(recipe,adj,darkroom));
  const placeResult=useCallback(async(job:SavedGeneration,result:GenerationJob,rev:number,signal?:AbortSignal)=>{
    if(result.state!=='succeeded')throw new Error(result.error??'这次成片未完成，可以重新生成。');
    if(rev!==gradeVersion.current||signal?.aborted)return;
@@ -457,13 +475,18 @@ export default function Studio(){
   let job:SavedGeneration|undefined;
   try{
     const src=canvasOf(photo.canvas,photo.canvas.width,photo.canvas.height,settings.inputEdge);
+    let original=src;
+    if(darkroomApplied){
+      const {drawDarkroomFrame}=await import('./darkroom/render');
+      original=drawDarkroomFrame(src,src.width,src.height,document.createElement('canvas'),darkroom) as HTMLCanvasElement;
+    }
     const [originalJpeg,referenceJpeg]=await Promise.all([
-      generationJpeg(src),renderGradedJpeg(src,recipe,adj,.93,maxGenerationInputBytes),
+      generationJpeg(original),renderGradedJpeg(src,recipe,adj,.93,maxGenerationInputBytes,darkroom),
     ]);
     if(rev!==gradeVersion.current)return;
     job=rememberGeneration(projectKey,fingerprint,finish,revision);
     const input={original:originalJpeg,reference:referenceJpeg,recipe:recipe.id,
-      adjust:adj,preset:generationPreset,finish,revision,width:photo.width,height:photo.height};
+      adjust:adj,preset:generationPreset,finish,revision,width:frame?.width??photo.width,height:frame?.height??photo.height};
     const result=await submitGeneration(input,job);
     if(result.state==='queued'){
       setBackgroundGeneration(true);
@@ -533,24 +556,38 @@ export default function Studio(){
   </div>}
   {tab==='studio'?<div className="workspace">
   <section className={'viewer '+(wide?'expanded ':'')+(drag?'dragging':'')} aria-label="照片预览" onDragOver={e=>e.preventDefault()} onDragEnter={e=>{e.preventDefault();dragDepth.current++;setDrag(true)}} onDragLeave={()=>{if(--dragDepth.current<=0)setDrag(false)}} onDrop={e=>{e.preventDefault();dragDepth.current=0;setDrag(false);const f=e.dataTransfer.files[0];if(f)load(f)}}>
-  <div className="photo-stage" style={photo?{'--photo-ratio':photo.width/photo.height} as React.CSSProperties:undefined}><img className="original-photo" src={baseUrl} alt={photo?.demo?.sample.title??(photo?.sample===false?'上传的原始照片':'金色晨光照亮山峰，山下的针叶林倒映在湖面上')}/><PhotoGrade source={wide?photo?.canvas:photo?.small} recipe={recipe} adjustment={adj} className="graded-photo"
-    label="当前影调预览" style={{clipPath:compare?'inset(0 0 0 '+split+'%)':undefined}} edge={wide?1920:1280} bankReady={bankReady}/>
-  <div className="frame-shade"/><div className="viewer-label"><span className="status-dot"/>{compare?'前后对比':'影调预览'}</div><button className="expand-btn" aria-label={wide?'退出大图':'放大预览'} onClick={()=>setWide(!wide)}>{wide?<Minimize/>:<Maximize/>}</button>
-  {compare?<><div className="split-line" style={{left:split+'%'}}><i><ChevronsLeftRight size={17}/></i></div><input className="wipe" type="range" min="0" max="100" value={split} aria-label="拖动对比原图与滤镜" onChange={e=>setSplit(+e.target.value)}/><div className="compare-labels"><b>原图</b><b>{recipe.name}</b></div></>:<div className="photo-caption"><div><i/>{photo?.demo?'滤镜样片':photo?.sample===false?'当前照片':'演示样片'}</div><strong>{label}</strong></div>}
+  <div className={'photo-stage'+(frame?' darkroom-stage':'')} style={photo?{'--photo-ratio':frame?frame.width/frame.height:photo.width/photo.height} as React.CSSProperties:undefined}>
+    {framed&&photo?<Suspense fallback={<img className="original-photo" src={baseUrl} alt="原图"/>}><DarkroomFramePreview source={photo.small} darkroom={darkroom} className="original-photo" label="原图 · 同画幅"/></Suspense>
+      :<img className="original-photo" src={baseUrl} alt={photo?.demo?.sample.title??(photo?.sample===false?'上传的原始照片':'金色晨光照亮山峰，山下的针叶林倒映在湖面上')}/>}
+    {darkroomApplied?<Suspense fallback={null}><DarkroomPreview source={wide?photo?.canvas:photo?.small} recipe={recipe} adjustment={adj} darkroom={darkroom} className="graded-photo" label="胶片暗房预览"
+      style={{clipPath:compare?'inset(0 0 0 '+split+'%)':undefined}} edge={wide?1380:980} bankReady={bankReady}/></Suspense>
+    :<PhotoGrade source={wide?photo?.canvas:photo?.small} recipe={recipe} adjustment={adj} className="graded-photo"
+      label="当前影调预览" style={{clipPath:compare?'inset(0 0 0 '+split+'%)':undefined}} edge={wide?1920:1280} bankReady={bankReady}/>}
+
+  <div className="frame-shade"/><div className="viewer-label"><span className="status-dot"/>{compare?'前后对比':darkroomApplied?'胶片暗房预览':'影调预览'}</div><button className="expand-btn" aria-label={wide?'退出大图':'放大预览'} onClick={()=>setWide(!wide)}>{wide?<Minimize/>:<Maximize/>}</button>
+  {compare?<><div className="split-line" style={{left:split+'%'}}><i><ChevronsLeftRight size={17}/></i></div><input className="wipe" type="range" min="0" max="100" value={split} aria-label="拖动对比原图与滤镜" onChange={e=>setSplit(+e.target.value)}/><div className="compare-labels"><b>原图</b><b>{darkroomApplied?appliedLabel:recipe.name}</b></div></>:<div className="photo-caption"><div><i/>{photo?.demo?'滤镜样片':photo?.sample===false?'当前照片':'演示样片'}</div><strong>{label}</strong></div>}
   {drag&&<div className="drop-cover"><Upload/>松开以导入照片</div>}</div>
   <div className="viewer-shortcuts"><a href="#adjustments" onClick={e=>{e.preventDefault();document.getElementById('adjustments')?.scrollIntoView({block:'start'})}}><SlidersHorizontal size={16}/>调色</a><a href="#recommended-looks" onClick={e=>{e.preventDefault();document.getElementById('recommended-looks')?.scrollIntoView({block:'start'})}}><Layers3 size={16}/>推荐滤镜</a></div>
-  <div className="viewer-foot"><div className="file-meta"><Focus size={17}/><span>{photo?.file||'ALPINE_001.JPG'}</span><i/> <span>{photo?.width||1536} × {photo?.height||820}</span></div>{compareBtn}</div></section>
+  <div className="viewer-foot"><div className="file-meta"><Focus size={17}/><span>{photo?.file||'ALPINE_001.JPG'}</span><i/> <span>{frame?.width??photo?.width??1536} × {frame?.height??photo?.height??820}</span></div>{compareBtn}</div></section>
   <aside className="panel" id="adjustments"><div className="panel-head"><h2><SlidersHorizontal size={19}/>调色面板</h2><div className="studio-history">
   {projects.project&&<><button className="icon-btn" aria-label="撤销调色" title="撤销调色" disabled={!projects.project.history.past.length} onClick={()=>historyStep('undo')}><Undo2 size={16}/></button><button className="icon-btn" aria-label="重做调色" title="重做调色" disabled={!projects.project.history.future.length} onClick={()=>historyStep('redo')}><Redo2 size={16}/></button></>}
-  <button className="icon-btn" title="重置调节" aria-label="重置调节" onClick={()=>{change(defaults);say('已恢复当前配方的默认参数')}}><RotateCcw size={16}/></button></div></div>
-  <div className="panel-content"><div className="recipe-box"><div className="recipe-label"><Film size={14}/>{recipe.familyName??"当前影调"}</div><h3>{recipe.name}</h3><em>{recipe.en}</em><div className="film-mark" aria-hidden="true"><Aperture strokeWidth={.9}/></div></div>
+  <button className="icon-btn" title="重置调节" aria-label="重置调节" onClick={()=>{if(darkroomOpen){changeDarkroom(neutralDarkroom);say('已重置暗房调整');}else{change(defaults);say('已恢复当前配方的默认参数');}}}><RotateCcw size={16}/></button></div></div>
+  <div className="darkroom-mode" aria-label="调色模式">
+    <button type="button" aria-pressed={!darkroomOpen} onClick={()=>setDarkroomOpen(false)}><SlidersHorizontal size={16}/>快捷调色</button>
+    <button type="button" aria-pressed={darkroomOpen} onClick={()=>setDarkroomOpen(true)}><Film size={16}/>胶片暗房{darkroomApplied&&<Check size={13} aria-label="已调整"/>}</button>
+  </div>
+  {darkroomOpen?<Suspense fallback={<p role="status">正在打开胶片暗房…</p>}>
+    <DarkroomPanel value={darkroom} source={photo?.canvas} lookName={recipe.name} onChange={changeDarkroom}
+      onReset={()=>changeDarkroom(neutralDarkroom)} onExport={exportPhoto} onCube={exportLook}
+      onProjects={()=>{void projects.flush();setDialog('projects');}} onAI={openAI} exporting={exporting}/>
+  </Suspense>:<div className="panel-content"><div className="recipe-box"><div className="recipe-label"><Film size={14}/>{recipe.familyName??"当前影调"}</div><h3>{recipe.name}</h3><em>{recipe.en}</em><div className="film-mark" aria-hidden="true"><Aperture strokeWidth={.9}/></div></div>
   <div className="sliders"><Slider label="滤镜强度" value={adj.strength} min={0} max={100} formatted={adj.strength+'%'} change={v=>change({strength:v})}/><Slider label="曝光补偿" value={adj.exposure} min={-1} max={1} step={.1} formatted={(adj.exposure>0?'+':'')+adj.exposure.toFixed(1)+' EV'} change={v=>change({exposure:v})}/><Slider label="色温偏移" value={adj.temp} min={-100} max={100} formatted={(adj.temp>0?'+':'')+adj.temp} change={v=>change({temp:v})}/></div>
   <p className="recipe-description">{lookDescription(recipe)}{lookExample(recipe.id)&&<button className="recipe-example-link" onClick={()=>showStudy(recipe)}>查看配套样片</button>}</p>
   <div className="analysis"><div className="analysis-title"><h3><Activity size={16}/>画面分析</h3><span>RGB</span></div><svg className="histogram" aria-label="原图的红绿蓝亮度直方图" viewBox="0 0 252 64" preserveAspectRatio="none"><g stroke="#393b36" strokeWidth=".6">{[42,84,126,168,210].map(x=><path key={x} d={'M'+x+' 0V64'}/>)}{[21,42,63].map(y=><path key={y} d={'M0 '+y+'H252'}/>)}</g>{analysis?.curves.map((d,i)=><path key={i} d={d} fill={['#db9258','#72a78c','#769ba9'][i]} fillOpacity=".27" stroke={['#d6a074','#76a48c','#7f9da8'][i]} strokeOpacity=".85" strokeWidth="1.1"/>)}</svg>
   <div className="analysis-info"><div className="tags">{analysis?.tags.slice(0,2).map(t=><span key={t}>{t}</span>)}</div><div className="swatches" aria-label="主要色彩">{analysis?.palette.map(c=><i key={c} style={{background:c}} title={c}/>)}</div></div></div>
   <div className="actions">{copilot.flags.composition&&<button className="secondary" onClick={()=>setDialog('composition')} disabled={!photo}><Focus size={17}/>AI 自动构图</button>}
   {shotPlan?.reference&&copilot.flags.capture&&<button className="secondary" onClick={()=>setDialog('capture-reference')}>拍摄照片与灵感对照</button>}
-  <button className="primary" onClick={openAI} disabled={!photo}><Sparkles size={17}/>对比 LUT / AI</button><button className="secondary" onClick={exportPhoto} disabled={!photo||exporting}><Download size={16}/>{exporting?'正在导出…':'导出滤镜照片'}</button>{photo&&<button className="secondary" onClick={exportLook}><Download size={16}/>下载当前 33³ LUT</button>}</div></div></aside>
+  <button className="primary" onClick={openAI} disabled={!photo}><Sparkles size={17}/>{darkroomApplied?'对比暗房 / AI':'对比 LUT / AI'}</button><button className="secondary" onClick={exportPhoto} disabled={!photo||exporting}><Download size={16}/>{exporting?'正在导出…':darkroomApplied?'导出暗房成片':'导出滤镜照片'}</button>{photo&&<button className="secondary" onClick={exportLook}><Download size={16}/>下载当前 33³ LUT</button>}</div></div>}</aside>
   <section className="rec-section" id="recommended-looks" aria-labelledby="recommendation-title">
     <div className="section-title"><h2 id="recommendation-title"><Layers3 size={19}/>推荐滤镜</h2>
       <button className="text-btn" onClick={()=>go('library')}>全部滤镜<ChevronRight size={15}/></button></div>
@@ -619,7 +656,7 @@ export default function Studio(){
       void load(file,false,undefined,{recipe:nextRecipe,adjustment:record.grade.adjustment},undefined,record,importing);
     }} snapshot={projects.snapshot} rename={projects.rename} apply={(grade:ProjectGrade)=>{
       const nextRecipe=recipeOf(grade);
-      if(nextRecipe){applyGrade(nextRecipe,grade.adjustment);setDialog(null);say('已应用保存的版本');}
+      if(nextRecipe){applyGrade(nextRecipe,grade.adjustment,true,undefined,grade.darkroom??neutralDarkroom);setDialog(null);say('已应用保存的版本');}
     }} download={saveBlob}/>
   </Modal>}
   {dialog==='help'&&<Modal name="使用指南" close={()=>setDialog(null)}><div className="guide"><h3><Upload/>导入照片</h3><p>点击「上传照片」，或将一张 JPG、PNG、WebP 照片拖到预览区。单张上限 25 MB。HEIC 能否导入取决于浏览器，无法打开时请转为 JPG。</p><h3><SlidersHorizontal/>确定影调</h3><p>自动追色先查找个人灵感组，空库时使用默认样片。找不到合适参考时会根据原图生成新配方。也可以上传单张参考图，或切换为按原图推荐。</p><h3><Sparkles/>生成或导出</h3><p>本地滤镜可直接导出 JPG，最长边为 3072 像素。AI 光影会保留画面构图，按选定影调调整光线。确认生成后会把原图和 LUT 应用图发送至 Pikso。</p></div><div className="dual"><button className="primary" onClick={()=>setDialog(null)}>返回工作台</button><button className="secondary" onClick={()=>setDialog('copilot-settings')}>Copilot 设置</button></div></Modal>}
@@ -679,16 +716,18 @@ export default function Studio(){
     {([['composition','静态自动构图'],['library','审美主题与偏好学习'],['capture','实时取景辅助'],['cloud','Piksoart 云端复核']] as const).map(([id,label])=>
       <label key={id}><input type="checkbox" checked={copilot.flags[id]} onChange={event=>copilot.updateFlags({...copilot.flags,[id]:event.target.checked})}/>{label}</label>)}
     </div></Modal>}
-  {dialog==='generation'&&<Modal name="LUT 与 AI 成片" close={()=>setDialog(null)} wide><div className="generation">
+  {dialog==='generation'&&<Modal name={darkroomApplied?'暗房与 AI 成片':'LUT 与 AI 成片'} close={()=>setDialog(null)} wide><div className="generation">
     <p className="modal-sub">{recipe.name} · {adj.strength}% · {photo?.file}</p>
     <div className="inspiration-controls" aria-label="对比方式">
-      <button type="button" aria-pressed={pair==='original-lut'} onClick={()=>setPair('original-lut')}>原图 / LUT</button>
+      <button type="button" aria-pressed={pair==='original-lut'} onClick={()=>setPair('original-lut')}>{darkroomApplied?'原图 / 暗房':'原图 / LUT'}</button>
       <button type="button" aria-pressed={pair==='original-ai'} disabled={!output} onClick={()=>setPair('original-ai')}>原图 / AI</button>
-      <button type="button" aria-pressed={pair==='lut-ai'} disabled={!output} onClick={()=>setPair('lut-ai')}>LUT / AI</button>
+      <button type="button" aria-pressed={pair==='lut-ai'} disabled={!output} onClick={()=>setPair('lut-ai')}>{darkroomApplied?'暗房 / AI':'LUT / AI'}</button>
     </div>
     <div className="generation-pair">
-      {pair!=='lut-ai'&&<figure><img src={baseUrl} alt="原图"/><figcaption>原图</figcaption></figure>}
-      {pair!=='original-ai'&&<figure><div className="generation-preview"><PhotoGrade source={photo?.small} recipe={recipe} adjustment={adj} className="generation-graded" label="LUT 应用图" bankReady={bankReady}/></div><figcaption>LUT 应用图</figcaption></figure>}
+      {pair!=='lut-ai'&&<figure>{framed&&photo?<div className="generation-preview"><Suspense fallback={null}><DarkroomFramePreview source={photo.small} darkroom={darkroom} className="generation-graded" label="原图 · 同画幅"/></Suspense></div>:<img src={baseUrl} alt="原图"/>}<figcaption>原图</figcaption></figure>}
+      {pair!=='original-ai'&&<figure><div className="generation-preview">{darkroomApplied
+      ?<Suspense fallback={null}><DarkroomPreview source={photo?.small} recipe={recipe} adjustment={adj} darkroom={darkroom} className="generation-graded" label={appliedLabel} bankReady={bankReady}/></Suspense>
+      :<PhotoGrade source={photo?.small} recipe={recipe} adjustment={adj} className="generation-graded" label={appliedLabel} bankReady={bankReady}/>}</div><figcaption>{appliedLabel}</figcaption></figure>}
       {pair!=='original-lut'&&output&&<figure><img src={output.url} alt="AI 成片"/><figcaption>{output.modelLabel?(output.finish?finishOptions[output.finish].label+' · ':'')+'请求 '+output.modelLabel:'AI 样片'} · {actualSize} px</figcaption></figure>}
     </div>
     {output&&assessment&&<section className="finish-review" aria-label="成片观察">
@@ -696,7 +735,7 @@ export default function Studio(){
       <p>{assessment.kind==='subtle'?'可试一次局部光影加强，重点拉开受光区域与背景。':assessment.kind==='inspect'?'留意边缘位置、暗部和亮部是否符合预期。':'切换到「LUT / AI」，观察主体的光影、背景层次和表面质感。'}</p>
       <details><summary>查看本机差异测量</summary><p>平均色差 ΔE76 · 对原图 {assessment.originalDifference.toFixed(1)} · 对 LUT {assessment.lutDifference.toFixed(1)}。色差反映变化幅度，审美和人物一致性请以对照图为准。</p></details>
     </section>}
-    <div className="dual"><button className="secondary" onClick={exportPhoto} disabled={exporting}><Download size={16}/>{exporting?'正在导出…':'下载 LUT 应用图'}</button>
+    <div className="dual"><button className="secondary" onClick={exportPhoto} disabled={exporting}><Download size={16}/>{exporting?'正在导出…':'下载 '+appliedLabel}</button>
       <button className="secondary" onClick={exportLook}><Download size={16}/>下载 33³ LUT</button>
       {output&&<button className="secondary" onClick={async()=>{try{const r=await fetch(output.url);if(!r.ok)throw Error();const image=await r.blob();const extension=image.type==='image/png'?'png':image.type==='image/webp'?'webp':'jpg';saveBlob(image,'Luma-AI-'+recipe.id+'-'+output.width+'x'+output.height+'.'+extension);say('AI 成片已导出')}catch{say('下载失败，请重试。')}}}><Download size={16}/>下载 AI 成片</button>}
     </div>
@@ -725,13 +764,13 @@ export default function Studio(){
         </div>
         <p className="generation-dimensions">目标尺寸 {plannedSize} px，实际尺寸以 Pikso 返回为准。</p>
       </fieldset>
-      <p>确认后，原图和 LUT 应用图将发送至 Pikso。本次生成由工作台的 Pikso 账户结算。</p>
+      <p>确认后，同画幅原图和{appliedLabel}将发送至 Pikso。本次生成由工作台的 Pikso 账户结算。</p>
       <button className="primary" disabled={busy||!photo} onClick={()=>void generate()}><Sparkles className={busy?'working-icon':undefined} size={16}/>{busy?'正在生成光影…':output?'按当前设置重新生成':'确认并生成 AI 成片'}</button>
       {output?.modelLabel&&assessment?.revision&&<button type="button" className="secondary finish-retry" disabled={busy}
         onClick={()=>void generate(assessment.revision)}>{assessment.revision==='separation'?'再生成一次 · 强化局部层次':'再生成一次 · 优先保护细节'}</button>}
       {!busy&&jobError&&loadGeneration(projectKey,fingerprint)&&<button className="secondary" type="button" onClick={recoverGeneration}>恢复上次成片</button>}
       {busy&&<p role="status" className="generation-progress">{backgroundGeneration?'已提交后台队列。离开页面后，可回到当前项目恢复成片。':'正在处理或恢复成片。完成的成片可在一小时内恢复。'}</p>}
-    </>:<p className="service-info">AI 生成暂不可用。你仍可预览和下载 LUT 应用图。</p>}
+    </>:<p className="service-info">AI 生成暂不可用。你仍可预览和下载{appliedLabel}。</p>}
     <details><summary>查看当前光影指令</summary><p className="prompt">{editingPrompt(recipe,adj,finish)}</p></details>
     {output?.revision&&output.finish&&<details><summary>查看这张成片的迭代指令</summary><p className="prompt">{editingPrompt(recipe,adj,output.finish,output.revision)}</p></details>}
     {jobError&&<p role="alert" className="error">{jobError}</p>}
