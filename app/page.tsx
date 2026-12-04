@@ -34,7 +34,8 @@ import type {GenerationJob} from '../domain/api-contract';
 import {gradeOf,listProjects,readProjectImage,recipeOf,type Project,type ProjectGrade} from './project-store';
 import {useStudioProject} from './use-studio-project';
 import {CopilotBoundary} from './copilot/Boundary';
-import type {Plan} from './copilot/recommend';
+import type {Plan,ReferenceEntry} from './copilot/recommend';
+import type {StudyCompositionTarget} from './inspiration-study';
 import {isDefaultReference} from './copilot/framing';
 import './copilot/copilot.css';
 import {defaultGenerationPreset,generationPresets,generationSize,maxGenerationInputBytes,type GenerationPreset} from './generation-settings';
@@ -81,6 +82,7 @@ export default function Studio(){
  const [lookupReady,setLookupReady]=useState(false);
  const [reference,setReference]=useState<ReferencePhoto|null>(null),[readingReference,setReadingReference]=useState(false);
  const [personal,setPersonal]=useState<InspirationBoard[]|null>(null);
+ const [studyReference,setStudyReference]=useState<ReferenceEntry|null>(null);
  const [mode,setMode]=useState<'auto'|'source'>('auto'),[pinned,setPinned]=useState<string|null>(null);
  const [match,setMatch]=useState<InspirationMatch|null>(null),[adaptive,setAdaptive]=useState(false);
  const [pair,setPair]=useState<Pair>('original-lut');
@@ -389,6 +391,24 @@ export default function Studio(){
      if(revision===referenceRevision.current)setReadingReference(false);
    }
  };
+ const useStudyComposition=async(target:StudyCompositionTarget,signal:AbortSignal)=>{
+   try{
+     const [image,{analyzePixels}]=await Promise.all([readImage(target.image),import('./copilot/features')]);
+     if(signal.aborted)return false;
+     const canvas=canvasOf(image,image.naturalWidth,image.naturalHeight,160);
+     try{
+       const data=canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data;
+       const features=analyzePixels({width:canvas.width,height:canvas.height,data});
+       features.aspect=image.naturalWidth/image.naturalHeight;
+       const id='study:'+(target.personal?.contentHash??target.personal?.id??target.example?.id??target.image);
+       setStudyReference({id,hash:id,name:target.title,features,thumbnail:target.personal?.thumbnail??target.image,
+         preview:target.image,boardId:target.personal?'personal-study':'default-real-study',
+         boardName:target.personal?'我的灵感':'场景案例',sourceUrl:target.example?.source});
+       setDialog('composition');
+       return true;
+     }finally{canvas.width=1;canvas.height=1;}
+   }catch{return false;}
+ };
  const changeReference=(event:ChangeEvent<HTMLInputElement>)=>{
    const file=event.target.files?.[0];
    event.target.value='';
@@ -586,7 +606,7 @@ export default function Studio(){
   <p className="recipe-description">{lookDescription(recipe)}{lookExample(recipe.id)&&<button className="recipe-example-link" onClick={()=>showStudy(recipe)}>查看配套样片</button>}</p>
   <div className="analysis"><div className="analysis-title"><h3><Activity size={16}/>画面分析</h3><span>RGB</span></div><svg className="histogram" aria-label="原图的红绿蓝亮度直方图" viewBox="0 0 252 64" preserveAspectRatio="none"><g stroke="#393b36" strokeWidth=".6">{[42,84,126,168,210].map(x=><path key={x} d={'M'+x+' 0V64'}/>)}{[21,42,63].map(y=><path key={y} d={'M0 '+y+'H252'}/>)}</g>{analysis?.curves.map((d,i)=><path key={i} d={d} fill={['#db9258','#72a78c','#769ba9'][i]} fillOpacity=".27" stroke={['#d6a074','#76a48c','#7f9da8'][i]} strokeOpacity=".85" strokeWidth="1.1"/>)}</svg>
   <div className="analysis-info"><div className="tags">{analysis?.tags.slice(0,2).map(t=><span key={t}>{t}</span>)}</div><div className="swatches" aria-label="主要色彩">{analysis?.palette.map(c=><i key={c} style={{background:c}} title={c}/>)}</div></div></div>
-  <div className="actions">{copilot.flags.composition&&<button className="secondary" onClick={()=>setDialog('composition')} disabled={!photo}><Focus size={17}/>AI 自动构图</button>}
+  <div className="actions">{copilot.flags.composition&&<button className="secondary" onClick={()=>{setStudyReference(null);setDialog('composition');}} disabled={!photo}><Focus size={17}/>AI 自动构图</button>}
   {shotPlan?.reference&&copilot.flags.capture&&<button className="secondary" onClick={()=>setDialog('capture-reference')}>拍摄照片与灵感对照</button>}
   <button className="primary" onClick={openAI} disabled={!photo}><Sparkles size={17}/>{darkroomApplied?'对比暗房 / AI':'对比 LUT / AI'}</button><button className="secondary" onClick={exportPhoto} disabled={!photo||exporting}><Download size={16}/>{exporting?'正在导出…':darkroomApplied?'导出暗房成片':'导出滤镜照片'}</button>{photo&&<button className="secondary" onClick={exportLook}><Download size={16}/>下载当前 33³ LUT</button>}</div></div>}</aside>
   <section className="rec-section" id="recommended-looks" aria-labelledby="recommendation-title">
@@ -674,13 +694,14 @@ export default function Studio(){
     <CopilotBoundary><Suspense fallback={<p role="status">正在打开灵感库…</p>}><InspirationLibrary personal={personal??[]} defaults={defaultInspiration}
       cloudAllowed={copilot.cloudAllowed} cloudEnabled={copilot.flags.cloud}
       onTrace={(src,name)=>useReferenceImage(src,name,true)}
+      onCompose={photo&&copilot.flags.composition?useStudyComposition:undefined}
       onPhotoNotes={(hash,notes)=>{
         const entry=copilot.references.find(item=>item.hash===hash);
         if(entry)copilot.applyNotes(entry,notes);
       }}
       intelligence={copilot.flags.library?<CopilotBoundary><Suspense fallback={<p role="status">正在打开审美主题…</p>}><LibraryPanel entries={copilot.references} themes={copilot.availableThemes} working={copilot.working}
         preference={copilot.preference} capture={copilot.capture} onCapture={copilot.chooseCapture} onShoot={copilot.flags.capture?value=>{copilot.chooseCapture(value);setDialog('camera');}:undefined}
-        onCompose={photo&&copilot.flags.composition?value=>{copilot.chooseCapture(value);setDialog('composition');}:undefined} onNotes={copilot.applyNotes}
+        onCompose={photo&&copilot.flags.composition?value=>{setStudyReference(null);copilot.chooseCapture(value);setDialog('composition');}:undefined} onNotes={copilot.applyNotes}
         onFeedback={copilot.refreshFeedback} onThemeChange={copilot.refreshThemes} cloudAllowed={copilot.cloudAllowed}/></Suspense></CopilotBoundary>:undefined}
       onSave={board=>{setPersonal(previous=>[...(previous??[]).filter(item=>item.id!==board.id),board]);automatic();}}
       onDelete={id=>{setPersonal(previous=>(previous??[]).filter(item=>item.id!==id));if(pinned===id)setPinned(null);}}
@@ -688,7 +709,7 @@ export default function Studio(){
   </Modal>}
   {dialog==='composition'&&photo&&copilot.flags.composition&&<Modal name="AI 自动构图" close={()=>setDialog(null)} wide>
     <CopilotBoundary><Suspense fallback={<p role="status">正在打开构图工具…</p>}><CompositionPanel source={photo.small} preview={baseUrl} original={photo.original}
-      name={photo.file} references={copilot.references} themeMembers={copilot.availableThemes.find(theme=>theme.id===copilot.capture.theme)?.members} lockedReference={copilot.capture.reference} lockedAnchor={copilot.capture.anchor} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed} configuredModel={copilot.compositionModel}
+      name={photo.file} references={studyReference?[studyReference,...copilot.references]:copilot.references} themeMembers={copilot.availableThemes.find(theme=>theme.id===copilot.capture.theme)?.members} lockedReference={studyReference?.id??copilot.capture.reference} lockedAnchor={studyReference?undefined:copilot.capture.anchor} strategy={copilot.capture.strategy} preference={copilot.preference} cloudAllowed={copilot.cloudAllowed} configuredModel={copilot.compositionModel}
       onDownload={file=>{saveBlob(file,file.name);say('裁剪照片已导出');copilot.refreshFeedback();}}
       onUse={(file,plan)=>{setDialog(null);const suggested=recipes.find(item=>item.id===plan.lookId&&(bankReady||item.lutIndex===undefined));
         void load(file,false,undefined,{recipe:suggested??recipe,adjustment:defaults},plan);copilot.refreshFeedback();}}/></Suspense></CopilotBoundary>

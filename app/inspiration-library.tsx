@@ -7,7 +7,7 @@ import type {InspirationBoard,InspirationPhoto} from './luts/inspiration';
 import {deleteBoard, prepareInspiration, saveBoard} from './luts/inspiration-store';
 import {photoFileTypes} from './photo-file';
 import {studyScenes} from './inspiration-studies-data';
-import {InspirationStudy} from './inspiration-study';
+import {InspirationStudy,type StudyCompositionTarget} from './inspiration-study';
 import './inspiration-study.css';
 
 type Props = {
@@ -18,12 +18,13 @@ type Props = {
   onDelete: (id: string) => void;
   onSelect: (id: string) => void;
   onTrace: (src:string,name:string) => Promise<boolean>;
+  onCompose?:(target:StudyCompositionTarget,signal:AbortSignal)=>Promise<boolean>;
   cloudAllowed: boolean;
   cloudEnabled: boolean;
   onPhotoNotes:(hash:string,notes:CloudNotes)=>void;
 };
 
-export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect,onTrace,cloudAllowed,cloudEnabled,onPhotoNotes,intelligence}: Props) {
+export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect,onTrace,onCompose,cloudAllowed,cloudEnabled,onPhotoNotes,intelligence}: Props) {
   const [view,setView] = useState<'cases'|'personal'|'default'|'themes'>('cases');
   const [sceneId,setSceneId] = useState(studyScenes[0].id);
   const [exampleId,setExampleId] = useState(studyScenes[0].photos[0].id);
@@ -102,7 +103,7 @@ export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect,o
   if(selectedPhoto)return <div className="inspiration-dialog">
     <div className="inspiration-controls"><button type="button" onClick={()=>setSelectedPhoto(null)}><ChevronLeft size={16}/>返回{editing?'编辑灵感组':'我的灵感'}</button></div>
     <InspirationStudy key={selectedPhoto.id} target={{image:selectedPhoto.preview??selectedPhoto.thumbnail,title:selectedPhoto.name,personal:selectedPhoto}}
-      cloudAllowed={cloudAllowed} cloudEnabled={cloudEnabled} onTrace={onTrace} onPhotoNotes={onPhotoNotes}/>
+      cloudAllowed={cloudAllowed} cloudEnabled={cloudEnabled} onTrace={onTrace} onCompose={onCompose} onPhotoNotes={onPhotoNotes}/>
   </div>;
 
   return <div className="inspiration-dialog">
@@ -122,7 +123,7 @@ export function InspirationLibrary({personal,defaults,onSave,onDelete,onSelect,o
         <img src={photo.image} alt="" loading="lazy" decoding="async"/><span><b>{photo.title}</b><small>{photo.author}</small></span>
       </button>)}</div>
       <InspirationStudy key={example.id} target={{image:example.image,title:example.title,example}}
-        cloudAllowed={cloudAllowed} cloudEnabled={cloudEnabled} onTrace={onTrace}/>
+        cloudAllowed={cloudAllowed} cloudEnabled={cloudEnabled} onTrace={onTrace} onCompose={onCompose}/>
     </> : view==='themes' ? intelligence : editing ? <form className="inspiration-form" onSubmit={submit} onPaste={event=>{
       const files=Array.from(event.clipboardData.files).filter(file=>file.type.startsWith('image/'));
       if(files.length){event.preventDefault();void addFiles(files);}

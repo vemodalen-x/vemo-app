@@ -11,19 +11,20 @@ import {localStudy,studyUpload} from './luts/photo-study-local';
 import {sha256} from './luts/inspiration-store';
 import {rightsPages,type EditorialStudy,type StudyMark,type StudySetup} from './inspiration-studies-data';
 
-type Target = {image:string; title:string; example?:EditorialStudy; personal?:InspirationPhoto};
+export type StudyCompositionTarget = {image:string; title:string; example?:EditorialStudy; personal?:InspirationPhoto};
 type Props = {
-  target:Target;
+  target:StudyCompositionTarget;
   cloudAllowed:boolean;
   cloudEnabled:boolean;
   onPhotoNotes?:(hash:string,notes:CloudNotes)=>void;
   onTrace:(src:string,name:string)=>Promise<boolean>;
+  onCompose?:(target:StudyCompositionTarget,signal:AbortSignal)=>Promise<boolean>;
 };
 
 const markNames = {box:'主体范围',line:'构图线',light:'推测光向'};
 const round = (value:number) => Math.round(value*100);
 
-function MarkedPhoto({target,marks,show}: {target:Target; marks:StudyMark[]; show:boolean}) {
+function MarkedPhoto({target,marks,show}: {target:StudyCompositionTarget; marks:StudyMark[]; show:boolean}) {
   const arrow=useId();
   return <figure className="study-photo">
     <div className="study-photo-art">
@@ -85,7 +86,7 @@ function PositionDiagram({setup}: {setup:StudySetup}) {
   </figure>;
 }
 
-export function InspirationStudy({target,cloudAllowed,cloudEnabled,onTrace,onPhotoNotes}:Props) {
+export function InspirationStudy({target,cloudAllowed,cloudEnabled,onTrace,onPhotoNotes,onCompose}:Props) {
   const {example,personal}=target;
   const [local,setLocal]=useState<Awaited<ReturnType<typeof localStudy>>>();
   const [localError,setLocalError]=useState(false);
@@ -95,6 +96,8 @@ export function InspirationStudy({target,cloudAllowed,cloudEnabled,onTrace,onPho
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
   const [tracing,setTracing]=useState(false);
+  const [composing,setComposing]=useState(false);
+  const composeJob=useRef<AbortController|null>(null);
   const job=useRef<AbortController|null>(null);
   const hash=useRef<string|null>(null);
   useEffect(()=>{
@@ -107,7 +110,7 @@ export function InspirationStudy({target,cloudAllowed,cloudEnabled,onTrace,onPho
       const cached=await readCloudNote(key);
       if(live&&cached?.study)setNotes(cached);
     })().catch(()=>{});
-    return()=>{live=false;job.current?.abort();};
+    return()=>{live=false;job.current?.abort();composeJob.current?.abort();};
   },[target.image,personal]);
 
   async function analyze() {
@@ -198,11 +201,16 @@ export function InspirationStudy({target,cloudAllowed,cloudEnabled,onTrace,onPho
         {example&&<p className="study-credit"><Link2 size={15}/><a href={example.source} target="_blank" rel="noreferrer">作品原页</a><span>·</span><a href={rightsPages[example.rights]} target="_blank" rel="noreferrer">{example.rights}</a><span>· 按比例缩放</span></p>}
       </div>
     </div>
-    {example&&<div className="study-actions"><button className="primary" type="button" disabled={tracing} onClick={async()=>{
+    {(example||onCompose)&&<div className="study-actions">{example&&<button className="primary" type="button" disabled={tracing} onClick={async()=>{
       setTracing(true);setStatus('');
       try{if(!await onTrace(target.image,target.title))setStatus('无法使用这张图追色，请重试。');}
       finally{setTracing(false);}
-    }}>{tracing?'正在读取参考图…':'用这张作品追色'}</button>
+    }}>{tracing?'正在读取参考图…':'用这张作品追色'}</button>}
+      {onCompose&&<button className="secondary" type="button" disabled={composing} onClick={async()=>{
+        const controller=new AbortController();composeJob.current=controller;setComposing(true);setStatus('');
+        try{if(!await onCompose(target,controller.signal)&&!controller.signal.aborted)setStatus('无法读取这张构图参考，请重试。');}
+        finally{if(!controller.signal.aborted)setComposing(false);}
+      }}>{composing?'正在读取参考图…':'用这张参考构图'}</button>}
       {status&&<p className="inspiration-error" role="alert">{status}</p>}</div>}
   </section>;
 }
