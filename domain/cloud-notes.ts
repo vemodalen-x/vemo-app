@@ -1,3 +1,5 @@
+import {readCloudCrop,type CloudCrop} from './cloud-composition';
+
 export const analysisSchema = 1;
 export const cloudModel = 'gpt-5.6-sol';
 export const cloudLimit = 300_000;
@@ -18,6 +20,7 @@ export type CloudNotes = {
   tags: string[];
   preferred: string[];
   study?: PhotoStudy;
+  crop?: CloudCrop;
 };
 export function parseCloudNotes(value: unknown): CloudNotes | null {
   if(!value||typeof value!=='object')return null;
@@ -30,6 +33,7 @@ export function parseCloudNotes(value: unknown): CloudNotes | null {
   const study = draft && studyFields.every(name=>typeof draft[name]==='string' && (draft[name] as string).trim())
     ? Object.fromEntries(studyFields.map(name=>[name,(draft[name] as string).trim().slice(0,220)])) as PhotoStudy
     : undefined;
+  const crop=readCloudCrop(raw.crop);
   return {...Object.fromEntries(fields.map(name=>[name,(raw[name] as string).trim().slice(0,155)])),
-    tags:words(raw.tags,8),preferred:words(raw.preferred,3),...(study ? {study} : {})} as CloudNotes;
+    tags:words(raw.tags,8),preferred:words(raw.preferred,3),...(study ? {study} : {}),...(crop?{crop}:{})} as CloudNotes;
 }

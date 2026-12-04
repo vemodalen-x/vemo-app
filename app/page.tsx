@@ -11,7 +11,7 @@ import {canvasOf,currentCube,grade,inspect} from './pixels';
 import {PhotoGrade} from './photo-grade';
 import {encodeJpeg,renderGradedJpeg} from './grade-export';
 import {loadLookBank} from './luts/bank';
-import {fallbackOptions,readRecommendationPixels,type Recommendation} from './luts/recommend';
+import {adjustRecommendation,fallbackOptions,readRecommendationPixels,type Recommendation} from './luts/recommend';
 import {resolveRecommendations,type RecommendationRequest} from './luts/resolve-recommendations';
 import RecommendationWorker from './luts/recommendation.worker?worker';
 import type {RecommendationReply,RecommendationTask} from './luts/recommendation.worker';
@@ -262,7 +262,7 @@ export default function Studio(){
        const mini=canvasOf(photo.small,photo.small.width,photo.small.height,edge);
        const target=document.createElement('canvas');
        for(const option of result.options){
-         grade(mini,target,option.look,{...defaults,strength:option.strength});
+         grade(mini,target,option.look,adjustRecommendation(option));
          images[option.look.id]=target.toDataURL('image/jpeg',.87);
        }
      }
@@ -280,7 +280,8 @@ export default function Studio(){
      const top=result.options[0];
      gradeVersion.current++;
      const nextRecipe=demo?.look??top.look;
-     const nextAdjustment={...defaults,strength:demo?.sample.strength??(photo.sourceOnly&&!reference&&!pinned?0:top.strength)};
+     const nextAdjustment=demo?{...defaults,strength:demo.sample.strength}
+       :photo.sourceOnly&&!reference&&!pinned?{...defaults,strength:0}:adjustRecommendation(top);
      gradeRef.current={recipe:nextRecipe,adjustment:nextAdjustment,darkroom:gradeRef.current.darkroom};
      setRecipe(nextRecipe);setAdj(nextAdjustment);
      setProjectGrade(nextRecipe,nextAdjustment,undefined,false,gradeRef.current.darkroom);
@@ -534,7 +535,7 @@ export default function Studio(){
  const filterCard=(option:Recommendation,idx:number)=>{
    const r=option.look;
    return <button key={r.id} className={'filter-card '+(selected===r.id?'active':'')} aria-pressed={selected===r.id}
-     onClick={()=>pick(r,option.strength)} title={r.source?[r.source,...(r.aliases??[])].join(' · '):undefined}>
+     onClick={()=>{applyGrade(r,adjustRecommendation(option));go('studio');if(window.matchMedia('(max-width: 800px)').matches)window.scrollTo(0,0);}} title={r.source?[r.source,...(r.aliases??[])].join(' · '):undefined}>
      <div className="thumb">
        <img src={recommendationThumbs[r.id]||'/'+picture} alt="" loading="eager"/>
        {selected===r.id&&<span className="checked"><Check size={12} strokeWidth={3}/></span>}

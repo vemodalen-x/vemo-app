@@ -1,5 +1,6 @@
+import {autoTone} from './auto-tone';
 import { rankFromInspiration, type InspirationBoard } from './inspiration';
-import { fallbackOptions, rankPixelData, type RecommendationPixels } from './recommend';
+import { fallbackOptions, profilePixels, rankPixelData, type RecommendationPixels } from './recommend';
 
 export type RecommendationRequest = {
   source: RecommendationPixels;
@@ -12,6 +13,7 @@ export type RecommendationRequest = {
 export function resolveRecommendations(request: RecommendationRequest, bankReady: boolean) {
   const { source, reference, boards, pinned } = request;
   if (bankReady && boards && !reference) return rankFromInspiration(source, boards, pinned, request.sceneId);
-  const result = bankReady ? rankPixelData(source, reference) : { options: fallbackOptions, close: false };
+  const balance=bankReady?null:autoTone(profilePixels(source),source.data);
+  const result=bankReady?rankPixelData(source,reference):{options:fallbackOptions.map(item=>({...item,balance:balance??undefined})),close:false};
   return { ...result, match: null, adaptive: false };
 }

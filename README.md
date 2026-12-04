@@ -20,6 +20,7 @@ The site runs at the URL printed by Vite. To exercise AI generation in a local p
 
 ## Product and engineering documentation
 
+- [中国大陆与国际双区域上线方案](docs/mainland-rollout.md)
 - [Product maturity review](docs/product-review.md)
 - [Software architecture and recommendation flow](docs/studio-architecture.md)
 - [HTTP API guide](docs/api.md) and [OpenAPI 3.1 contract](docs/openapi.yaml)

@@ -23,7 +23,7 @@ export function getCopilotConfig(signal?: AbortSignal) {
   return requestJson<CopilotConfig>(apiPaths.copilotConfig, { signal });
 }
 
-export async function requestVision(input: VisionInput, signal: AbortSignal) {
+export async function requestVisionResult(input: VisionInput, signal: AbortSignal) {
   const result = await requestJson<VisionResult>(apiPaths.copilotVision, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -32,5 +32,9 @@ export async function requestVision(input: VisionInput, signal: AbortSignal) {
   });
   const notes = parseCloudNotes(result.notes);
   if (!notes) throw new Error('没有收到可用的云端结果。');
-  return notes;
+  return {...result,notes};
+}
+
+export async function requestVision(input:VisionInput,signal:AbortSignal){
+  return (await requestVisionResult(input,signal)).notes;
 }

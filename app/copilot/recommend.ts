@@ -1,4 +1,5 @@
 import {recipes} from '../film';
+import {readCropBox} from '../../domain/cloud-composition';
 import {isFramingCompatible,referenceCrop,targetForReference,type Anchor} from './framing';
 import type {CloudNotes,CropBox,PhotoFeatures} from './features';
 import {preferenceBonus, rankReferences, referenceForCrop, suitableReferences, type RankedReference} from './reference-ranking';
@@ -168,6 +169,33 @@ export function recommendPlans(source:PhotoFeatures,entries:ReferenceEntry[],str
     const weight=(id:string)=>{const i=cloud?.preferred.indexOf(id)??-1;return i<0?0:(3-i)*.028;};
     return b.fit+weight(b.id)-a.fit-weight(a.id);
   });
+}
+
+export function withCloudCrop(source:PhotoFeatures,plans:Plan[],notes:CloudNotes|undefined):Plan[]{
+  if(!notes?.crop||!plans.length)return plans;
+  const box=readCropBox(notes.crop.box);
+  if(!box)return plans;
+  const area=box.w*box.h;
+  const aspect=source.aspect*box.w/box.h;
+  if(area>.96||aspect<.48||aspect>2.45)return plans;
+  const retention=visibleFocus(box,source.composition.focus);
+  const confidence=source.composition.confidence;
+  if((confidence>=.22&&retention<.92)||(confidence<.22&&area<.66))return plans;
+  if(source.composition.horizontalSupport&&source.composition.horizontalSupport>=.875){
+    const line=source.composition.horizontal;
+    if(line>=0&&(line<box.y+.07*box.h||line>box.y+.93*box.h))return plans;
+  }
+  if(plans.some(plan=>{
+    const old=plan.box;
+    const intersect=Math.max(0,Math.min(box.x+box.w,old.x+old.w)-Math.max(box.x,old.x))
+      *Math.max(0,Math.min(box.y+box.h,old.y+old.h)-Math.max(box.y,old.y));
+    return intersect/(area+old.w*old.h-intersect)>.945;
+  }))return plans;
+  const picked=plans.find(item=>item.id!=='reference-layout')??plans[0];
+  const plan:Plan={id:'cloud-crop',kind:'AI · '+notes.crop.name,ratio:'自定义',aspect,box,retention,
+    fit:.47*retention+.14*area,advice:notes.crop.reason,lookId:picked.lookId,filterReason:picked.filterReason};
+  // Keep a manually locked reference ahead of alternatives.
+  return plans[0].id==='reference-layout'?[plans[0],plan,...plans.slice(1,2)]:[plan,...plans.slice(0,2)];
 }
 
 export function framingAdvice(features:PhotoFeatures){

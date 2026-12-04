@@ -1,4 +1,4 @@
-import { defaults } from '../film';
+import {adjustRecommendation} from './recommend';
 import { gradePixels } from '../pixels';
 import { loadLookBank } from './bank';
 import { resolveRecommendations, type RecommendationRequest } from './resolve-recommendations';
@@ -15,7 +15,7 @@ async function gradePreviews(preview: ImageData, options: RecommendationReply['r
     const previews: Record<string, Blob> = {};
     for (const option of options) {
       const pixels = new ImageData(new Uint8ClampedArray(preview.data), preview.width, preview.height);
-      gradePixels(pixels.data, option.look, { ...defaults, strength: option.strength });
+      gradePixels(pixels.data, option.look, adjustRecommendation(option));
       context.putImageData(pixels, 0, 0);
       previews[option.look.id] = await canvas.convertToBlob({ type: 'image/jpeg', quality: .87 });
     }

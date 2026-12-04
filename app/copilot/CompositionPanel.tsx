@@ -2,12 +2,14 @@
 import {useEffect,useMemo,useRef,useState,type CSSProperties} from 'react';
 import {recipes} from '../film';
 import {canvasOf} from '../pixels';
-import {sha256} from '../luts/inspiration-store';
-import {analysisSchema,cloudModel,type CloudNotes,type PhotoFeatures} from './features';
+import {readCopilot,saveCopilot,sha256} from '../luts/inspiration-store';
+import {analyzePixels,cloudLimit,type PhotoFeatures} from './features';
+import {compositionModel,compositionSchema} from '../../domain/cloud-composition';
+import type {VisionResult} from '../../domain/api-contract';
 import {createAnalyzer,createSampler} from './local-client';
-import {readCloudNote,recordFeedback,saveCloudNote} from './index';
-import {recommendPlans,type Plan,type Preference,type ReferenceEntry,type Strategy} from './recommend';
-import {requestCloudNotes} from './cloud-client';
+import {recordFeedback} from './index';
+import {recommendPlans,withCloudCrop,type Plan,type Preference,type ReferenceEntry,type Strategy} from './recommend';
+import {requestVisionResult} from '../api-client';
 import {isCompositionReference,isDefaultReference,rankFramingReferences,type Anchor} from './framing';
 import {cropPhoto} from './crop';
 import './copilot.css';
@@ -17,7 +19,7 @@ export default function CompositionPanel({source,preview,original,name,reference
   strategy:Strategy;cloudAllowed:boolean;onUse:(file:File,plan:Plan)=>void;onDownload:(file:File)=>void;
 }){
   const [features,setFeatures]=useState<PhotoFeatures|null>(null);
-  const [cloud,setCloud]=useState<CloudNotes|null>(null);
+  const [cloud,setCloud]=useState<VisionResult|null>(null);
   const [selection,setSelection]=useState<string|null>(null);
   const [busy,setBusy]=useState<'crop'|'cloud'|null>(null);
   const [status,setStatus]=useState('正在准备本地构图…');
@@ -26,19 +28,26 @@ export default function CompositionPanel({source,preview,original,name,reference
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;job.current?.abort();};},[]);
   useEffect(()=>{
     let current=true;
+    setFeatures(null);setCloud(null);setSelection(null);setStatus('正在准备本地构图…');
     const analyzer=createAnalyzer(),sampler=createSampler();
     const frame=sampler.read(source,source.width,source.height,224);
     if(frame)void analyzer.analyze(frame).then(value=>{
       if(!current)return;
-      setFeatures(value);setStatus(value?'':'本地分析暂不可用，仍可直接调色和导出。');
+      let resolved=value;
+      if(!resolved){
+        const fresh=sampler.read(source,source.width,source.height,160);
+        try{if(fresh)resolved=analyzePixels(fresh);}catch{/* Keep other editing tools available. */}
+      }
+      setFeatures(resolved);setStatus(resolved?'':'本地分析暂不可用，仍可直接调色和导出。');
     });else setStatus('这张照片暂时无法分析。');
-    return()=>{current=false;analyzer.close();sampler.close();};
+    return()=>{current=false;job.current?.abort();analyzer.close();sampler.close();};
   },[source]);
   const plans=useMemo(()=>{
     if(!features)return [];
     const fixed=references.find(entry=>entry.id===lockedReference);
     const eligible=fixed?[fixed]:rankFramingReferences(features,references.filter(isCompositionReference),strategy,preference).slice(0,12).map(match=>match.entry);
-    return recommendPlans(features,eligible,strategy,preference,cloud??undefined,!!fixed,lockedAnchor);
+    const local=recommendPlans(features,eligible,strategy,preference,cloud?.notes,!!fixed,lockedAnchor);
+    return withCloudCrop(features,local,cloud?.notes);
   },[features,references,lockedReference,lockedAnchor,strategy,preference,cloud]);
   const chosen=plans.find(plan=>plan.id===selection)??plans[0];
 
@@ -47,15 +56,26 @@ export default function CompositionPanel({source,preview,original,name,reference
     const controller=new AbortController();job.current=controller;setBusy('cloud');setStatus('');
     try{
       const canvas=canvasOf(source,source.width,source.height,640);
-      const image=canvas.toDataURL('image/jpeg',.82);
+      let image=canvas.toDataURL('image/jpeg',.82);
+      if(image.length>cloudLimit)image=canvas.toDataURL('image/jpeg',.68);
+      if(image.length>cloudLimit){
+        const smaller=canvasOf(source,source.width,source.height,480);
+        image=smaller.toDataURL('image/jpeg',.65);
+        smaller.width=1;smaller.height=1;
+      }
       canvas.width=1;canvas.height=1;
-      // Crop-ranking context varies, so only reuse responses for the same candidate set.
-      const ids=plans.map(plan=>plan.id).sort();
-      const hash=await sha256(new TextEncoder().encode([image,...ids,analysisSchema,cloudModel].join('\n')));
+      const rules=plans.filter(plan=>plan.id!=='cloud-crop');
+      const candidates=rules.map(plan=>plan.id);
+      const cropHints=rules.map(({id,box})=>({id,box}));
+      const aspect=source.width/source.height;
+      const hash=await sha256(new TextEncoder().encode(JSON.stringify([image,cropHints,aspect,compositionSchema,compositionModel])));
+      const cacheKey='composition:'+compositionSchema+':'+hash;
       if(controller.signal.aborted)return;
-      const notes=await readCloudNote(hash)??await requestCloudNotes(image,ids,controller.signal);
+      const cached=await readCopilot<VisionResult>(cacheKey).catch(()=>undefined);
+      const result=cached??await requestVisionResult({image,candidates,cropHints,aspect,purpose:'composition',consent:true},controller.signal);
       if(controller.signal.aborted)return;
-      setCloud(notes);void saveCloudNote(hash,notes);
+      setCloud(result);setSelection(null);
+      if(!cached)void saveCopilot(cacheKey,result).catch(()=>{});
     }catch(error){if(!controller.signal.aborted)setStatus(error instanceof Error?error.message:'云端复核暂时不可用。');}
     finally{if(job.current===controller){job.current=null;if(alive.current)setBusy(null);}}
   }
@@ -93,8 +113,14 @@ export default function CompositionPanel({source,preview,original,name,reference
       <details className="copilot-cloud"><summary>查看裁剪参数</summary><p>x {chosen.box.x.toFixed(3)} · y {chosen.box.y.toFixed(3)} · w {chosen.box.w.toFixed(3)} · h {chosen.box.h.toFixed(3)} · 比例 {chosen.aspect.toFixed(3)}:1</p></details>
       {chosen.reference&&<div className="copilot-evidence"><img src={chosen.reference.thumbnail} alt="灵感参考"/><div><strong>{chosen.reference.boardName}</strong><p>{chosen.reference.name}{chosen.referenceReason?' · '+chosen.referenceReason:''}</p>{chosen.reference.sourceUrl&&<a href={chosen.reference.sourceUrl} target="_blank" rel="noreferrer">作品来源</a>}</div></div>}
       <div className="dual"><button className="primary" type="button" disabled={busy==='crop'} onClick={()=>void apply(true)}>{busy==='crop'?'正在裁剪…':'用此构图继续调色'}</button><button className="secondary" type="button" disabled={busy==='crop'} onClick={()=>void apply(false)}>下载裁剪 JPG</button></div>
-      {cloudAllowed&&<details className="copilot-cloud"><summary>用 Piksoart 复核构图</summary><p>主动确认后发送当前照片的缩小副本，用于理解主体、光线和构图。此操作可跳过。</p><button className="secondary" type="button" disabled={!!busy} onClick={()=>void review()}>{busy==='cloud'?'复核中…':'同意并复核这张照片'}</button>
-        {cloud&&<div className="copilot-detail"><p>{cloud.scene} · {cloud.subject}</p><p>{cloud.lighting} · {cloud.style}</p><p>{cloud.composition}</p></div>}
+      {cloudAllowed&&<details className="copilot-cloud"><summary>Pikso 云端构图 · GPT‑5.2</summary>
+        <p>确认后只发送当前照片最长边 640 像素的副本。模型可解读场景、排序本地方案，并提出一个通过本地校验的裁剪框。</p>
+        <button className="secondary" type="button" disabled={!!busy} onClick={()=>void review()}>{busy==='cloud'?'正在分析构图…':cloud?'重新查看 AI 构图':'同意并生成 AI 构图'}</button>
+        {cloud&&<div className="copilot-detail">
+          <p><strong>{cloud.model}</strong> · {cloud.notes.scene} · {cloud.notes.subject}</p>
+          <p>{cloud.notes.composition}</p><p>{cloud.notes.lighting}</p>
+          <p>{plans.some(plan=>plan.id==='cloud-crop')?'AI 裁剪已加入上方方案，可切换比较。':'当前采用已通过校验的本地裁剪框。'}</p>
+        </div>}
       </details>}
     </>}
     {status&&<p className="copilot-status" role="status">{status}</p>}

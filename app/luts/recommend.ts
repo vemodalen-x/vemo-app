@@ -1,7 +1,8 @@
-import { authoredLooks, baseRecipes, socialRecipes, type Recipe } from '../film';
+import { authoredLooks, baseRecipes, socialRecipes, type Recipe, type Adjust } from '../film';
 import { canvasOf, gradePixels } from '../pixels';
+import {autoTone,describeBalance,unchangedTone,type ToneBalance} from './auto-tone';
 
-const levels = [30, 45, 60, 75, 90];
+const levels = [15,35,55,75,90];
 export const recommendationPreviewEdge = 72;
 const bounded = (n: number) => Math.max(0, Math.min(1, n));
 const luma = (r: number, g: number, b: number) => (.2126 * r + .7152 * g + .0722 * b) / 255;
@@ -10,7 +11,8 @@ const linear = Array.from({ length: 256 }, (_, n) => {
   return x < .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4;
 });
 
-export type Recommendation = { look: Recipe; strength: number; detail: string };
+export type Recommendation = { look: Recipe; strength: number; detail: string; balance?:ToneBalance };
+export const adjustRecommendation=(item:Recommendation):Adjust=>({strength:item.strength,...(item.balance??unchangedTone)});
 export const fallbackOptions: Recommendation[] = ['warm','cine','nordic','mono'].map(id => ({
   look: baseRecipes.find(item => item.id === id)!,
   strength: 75,
@@ -120,6 +122,8 @@ function sceneFit(source: Stats, look: Recipe) {
   const litAccent = bounded((source.shoulder - high - .065) * 5.5)
     * bounded((.47 - mid) * 4.0);
 
+  const nightSignal=darkness*bounded((Math.max(source.blue,source.vivid*.65)-.065)*3.8)
+    *bounded((source.shoulder-high-.055)*6);
   switch (look.family) {
     case 'impression': return { score: .42 + .46 * foliage + .22 * blue + .14 * day - .30 * darkness * (1 - foliage) - .24 * darkBlueSky,
       reason: foliage >= blue && foliage > .22 ? '植被色占比较高，优先保留黄绿与暗部层次' : '画面有较清晰的日光或冷色层次，优先保留空气感' };
@@ -129,10 +133,10 @@ function sceneFit(source: Stats, look: Recipe) {
       reason: warm > .23 ? '中央暖色中间调较多，优先维持暖色和柔和过渡' : '画面适合柔和的中间调和渐进的明暗过渡' };
     case 'baroque': return { score: .36 + .23 * focus + .21 * warm + .10 * practicals + .04 * darkness - .21 * foliage - .14 * blue - .08 * gray,
       reason: '画面明暗分区明显，预览优先维持深色层次与暖亮部' };
-    case 'taiwan': return { score: .44 + .25 * gray + .11 * (1 - day) - .21 * darkness - .13 * foliage - .11 * darkBlueSky,
+    case 'taiwan': return { score: .44 + .25 * gray + .11 * (1 - day) - .21 * darkness - .13 * foliage - .11 * darkBlueSky - .16 * nightSignal,
       reason: '原图色彩较克制，优先维持灰阶和少量冷暖点缀' };
     case 'night': return { score: .26 + .40 * darkness + .20 * darkness * practicals + .26 * darkBlueSky
-        + .22 * litAccent - .41 * foliage - .23 * warm - .09 * day,
+        + .22 * litAccent + .34 * nightSignal - .41 * foliage - .23 * warm - .09 * day,
       reason: practicals > .25 ? '暗部占比较高且有局部亮点，优先保留暗场和光源层次' : '低亮度画面，优先守住暗部层次和现有冷暖关系' };
     default: return { score: .3, reason: '保留原图的明暗和色彩' };
   }
@@ -150,7 +154,7 @@ function gradeQuality(source: Stats, candidate: Stats, input: Uint8ClampedArray,
     effect += Math.hypot((newY-oldY) * .64, da, db);
     const oldMax = Math.max(input[i], input[i+1], input[i+2]);
     const newMax = Math.max(output[i], output[i+1], output[i+2]);
-    if (oldMax < 249 && newMax > 250) clips += (newMax - 250) / 5;
+    if (oldMax < 249 && newMax > 250) clips += (newMax - 250) / 5 * (oldY>.45?1:.55);
     if (oldY > .045 && newY < .04) crush += bounded((oldY - newY) * 12);
     if (oldY > .21 && oldY < .93 && Math.hypot(source.a[p], source.b[p]) < .024) {
       neutral += Math.max(0, colorShift - .014);
@@ -171,13 +175,13 @@ function gradeQuality(source: Stats, candidate: Stats, input: Uint8ClampedArray,
   }
   const exposureShift = candidate.quantiles[1] - source.quantiles[1];
   const darkBudget = source.toe < .055 && source.quantiles[1] < .35 ? .019 : .045;
-  const penalty = (clips * 2.8 + crush * 2.5 + neutral * 1.05) / count
+  const penalty = (clips * 6 + crush * 2.5 + neutral * 1.05) / count
     + warmth * .8 / Math.max(count * .13, warmSupport)
     + edgeLoss * .15 / Math.max(count * .043, edges)
     + Math.max(0, -exposureShift - darkBudget) * .63
     + Math.max(0, exposureShift - .095) * .42
     + Math.max(0, candidate.shoulder - Math.max(.90, source.shoulder) - .018) * .3;
-  return { penalty, effect: effect / count };
+  return { penalty, effect: effect / count, clips:clips/count, crush:crush/count };
 }
 
 export function referenceDistance(candidate: LookProfile, reference: LookProfile, source: LookProfile) {
@@ -213,7 +217,7 @@ export type RecommendationPixels = { data: Uint8ClampedArray; width: number };
 export type ReferenceTarget = {profile: LookProfile; weight: number; family?: string}[];
 export type RankedLooks = {options: Recommendation[]; close: boolean; distance: number; penalty: number; improvement: number};
 
-function toOptions(scored: {look: Recipe; reason: string; score: number; strength: number; distance: number; penalty: number}[],
+function toOptions(scored: {look: Recipe; reason: string; score: number; strength: number; distance: number; penalty: number; balance:ToneBalance; effect:number; clips:number}[],
   target: ReferenceTarget, ungraded: number): RankedLooks {
   const families = new Set<string>();
   const top = [];
@@ -224,10 +228,12 @@ function toOptions(scored: {look: Recipe; reason: string; score: number; strengt
     top.push(item);
     if (top.length === 4) break;
   }
-  const options = top.map(({look,strength,reason}, index) => ({
-    look, strength,
-    detail: target.length ? (index === 0 ? '综合色彩接近程度与画质保留后首选' : '参考影调备选') : reason,
-  }));
+  const options = top.map(({look,strength,reason,balance,effect,clips}, index) => {
+    const adjustment=describeBalance(balance);
+    const restrained=strength<=30&&clips<.015?'以较低强度保护亮暗细节':'';
+    const fit=target.length ? (index===0?'参考色彩接近，亮暗损失较少':'另一种接近参考的影调') : reason;
+    return {look,strength,balance,detail:[effect<.016?'保留原图质感':fit,adjustment,restrained].filter(Boolean).join(' · ')};
+  });
   return {options, close: top.length > 1 && top[0].score - top[1].score < .022,
     distance: top[0].distance, penalty: top[0].penalty, improvement: ungraded - top[0].distance};
 }
@@ -237,6 +243,7 @@ export function rankAgainstTargets(source: RecommendationPixels, targets: Refere
   const {data: input, width} = source;
   const sourceStats = describe(input, width);
   const output = new Uint8ClampedArray(input.length);
+  const base=autoTone(sourceStats,input);
   const distances = (candidate: LookProfile, target: ReferenceTarget) => {
     let total = 0, weights = 0;
     for (const {profile,weight} of target) {
@@ -249,21 +256,36 @@ export function rankAgainstTargets(source: RecommendationPixels, targets: Refere
   const scored = targets.map(() => [] as Parameters<typeof toOptions>[0]);
   for (const look of looks) {
     const prior = sceneFit(sourceStats, look);
-    const best = targets.map(() => ({score: -Infinity, strength: 60, distance: 0, penalty: 0}));
+    const best = targets.map(() => ({score:-Infinity,strength:60,distance:0,penalty:0,balance:base,effect:0,clips:0}));
     for (const strength of levels) {
+      let balance=base;
       output.set(input);
-      gradePixels(output, look, {strength, exposure: 0, temp: 0});
-      const stats = describe(output, width);
-      const {penalty, effect} = gradeQuality(sourceStats, stats, input, output, width);
-      const targetEffect = sourceStats.quantiles[1] < .27 ? .032 : .044;
+      gradePixels(output,look,{strength,...balance});
+      let stats=describe(output,width);
+      let quality=gradeQuality(sourceStats,stats,input,output,width);
+      // If the LUT and automatic exposure together clip too much, compare once
+      // with no added exposure. Retain the safer rendered option.
+      if(balance.exposure>0&&quality.clips>.018){
+        const unexposed={...balance,exposure:0};
+        const alternate=new Uint8ClampedArray(input);
+        gradePixels(alternate,look,{strength,...unexposed});
+        const neutralStats=describe(alternate,width);
+        const neutralQuality=gradeQuality(sourceStats,neutralStats,input,alternate,width);
+        if(neutralQuality.penalty+.006<quality.penalty){
+          balance=unexposed;stats=neutralStats;quality=neutralQuality;
+        }
+      }
+      const {penalty,effect,clips,crush}=quality;
+      const targetEffect=sourceStats.quantiles[1]<.27?.029:sourceStats.vivid>.40?.035:.045;
+      const signal=Math.max(0,clips-.003)*2.5+Math.max(0,crush-.015)*1.85;
       targets.forEach((target,index) => {
         const distance = distances(stats,target);
         const score = target.length
-          ? -3.0 * distance + .21 * prior.score - penalty - Math.abs(strength - 60) * .0003
-            + (target.some(reference => reference.family === look.family && reference.family) ? .063 : 0)
-          : .47 * prior.score + (look.featured ? .007 : 0) - penalty
-            - Math.abs(effect - targetEffect) * .78 - Math.abs(strength - 60) * .00028;
-        if (score > best[index].score) best[index] = {score,strength,distance,penalty};
+          ? -3.0 * distance + .21 * prior.score - penalty - signal - Math.abs(strength - 60) * .00016
+            + (target.some(reference => reference.family === look.family && reference.family) ? .028 : 0)
+          : .47 * prior.score + (look.featured ? .007 : 0) - penalty - signal
+            - Math.abs(effect - targetEffect) * 1.18 - Math.abs(strength - 58) * .00016;
+        if (score > best[index].score) best[index] = {score,strength,distance,penalty,balance,effect,clips};
       });
     }
     best.forEach((item,index) => scored[index].push({look,reason:prior.reason,...item}));

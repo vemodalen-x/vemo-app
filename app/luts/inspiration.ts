@@ -57,17 +57,30 @@ function describeMatch(source: LookProfile, anchor: LookProfile, kind: Inspirati
   return cues.length ? cues.join('、') + '，已按参考光色试算滤镜。' : '优先借鉴冷暖和亮暗层次，已试算滤镜。';
 }
 
+function canInferDefault(source:LookProfile,reference:LookProfile){
+  const maxChroma=Math.max(...source.chroma);
+  const coloredFraction=source.hueSupport.reduce((sum,weight)=>sum+weight,0);
+  // Tone alone cannot reliably assign a monochrome print or an isolated vivid
+  // subject on black to any of the bundled scene boards.
+  const monochrome=maxChroma<.017&&coloredFraction<.06;
+  const isolatedAccent=source.quantiles[1]<.20&&source.support[0]>.62&&maxChroma>.105&&source.sky<.09;
+  return (!monochrome&&!isolatedAccent)||referenceDistance(source,reference,source)<=.038;
+}
+
 function candidates(source: LookProfile, boards: InspirationBoard[], pinned: string | null, sceneId?: string) {
-  const available = boards.filter(board => board.photos.length && (!pinned || pinned === board.id)).flatMap(board => {
+  const available = boards.filter(board=>board.photos.length&&(!pinned||pinned===board.id)).flatMap(board => {
     const seen = new Set<string>();
     const sameScene = !!sceneId && board.id === 'default-' + sceneId;
+    if(board.scene&&!pinned&&!sameScene&&!canInferDefault(source,board.scene))return [];
     const kind: InspirationMatch['kind'] = pinned ? 'manual' : sameScene ? 'same-scene' : 'light';
     const examples = board.photos.flatMap(photo => {
       const key = photo.contentHash ?? photo.id;
       if (seen.has(key)) return [];
       seen.add(key);
       const anchor = board.scene ?? photo.profile;
-      if (!pinned && !matchesLight(source, anchor)) return [];
+      if(!pinned&&!matchesLight(source,anchor))return [];
+      if(board.scene&&!pinned&&!sameScene&&source.quantiles[1]<.28&&source.sky>.14
+        &&anchor.warm>source.warm+.12&&anchor.sky<.24)return [];
       return [{photo, anchor, distance: sceneDistance(source,anchor),kind}];
     }).sort((a,b) => a.distance - b.distance);
     return examples.length ? [{board,examples,distance:Math.max(0,examples[0].distance-(sameScene ? .11 : 0))}] : [];
@@ -106,6 +119,11 @@ function customizedLook(profile: LookProfile): Recipe {
   const dark = mid < .34 && profile.support[0] > .4;
   const earthy = profile.foliage > .18;
   const warm = profile.warm > .10;
+  const monochrome=Math.max(...profile.chroma)<.017&&profile.hueSupport.reduce((sum,weight)=>sum+weight,0)<.06;
+  if(monochrome)return {...adaptiveRecipe,name:'银灰层次',en:'Silver Tonality',contrast:.022,saturation:0,warmth:0,split:0,lift:.010};
+  if(dark&&Math.max(...profile.chroma)>.105&&profile.sky<.09)return {
+    ...adaptiveRecipe,name:'暗底保色',en:'Low-key Color',contrast:.01,saturation:-.065,warmth:0,split:0,lift:.035,
+  };
   const name = dark ? '暗处微光' : earthy ? '林间薄光' : warm ? '暖光留白' : '清光缓调';
   return {
     ...adaptiveRecipe, name,
@@ -147,5 +165,5 @@ export function rankFromInspiration(input: RecommendationPixels, boards: Inspira
   }
   const fresh = rankAgainstTargets(input,[[]],[customizedLook(source)])[0].options[0];
   return {...ranked[ranked.length-1], match:null, adaptive:true, close:false,
-    options:[{...fresh,detail:'根据原图生成，保留现有光线和层次'},...ranked[ranked.length-1].options.slice(0,3)]};
+    options:[{...fresh,detail:'按原图生成 · '+fresh.detail},...ranked[ranked.length-1].options.slice(0,3)]};
 }

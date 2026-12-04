@@ -45,7 +45,7 @@ paths:
     post:
       operationId: requestVision
       summary: Analyze one explicitly authorized photo or review known crop options
-      description: Maximum JSON payload is 304096 bytes. Provider timeout is 14 seconds for crop review and 24 seconds for study.
+      description: Maximum JSON payload is 304096 bytes. Provider timeout is 14 seconds for legacy review, 24 seconds for study, and 34 seconds for composition.
       parameters:
         - $ref: "#/components/parameters/SameOrigin"
       requestBody:
@@ -68,8 +68,18 @@ paths:
                     type: string
                     pattern: '^[a-z0-9:-]{1,30}$'
                 purpose:
-                  const: study
-                  description: Return detailed single-photo study notes and ignore crop candidates.
+                  enum: [study, composition]
+                  description: Request detailed study notes or analyze and propose a distinct composition.
+                aspect: {type: number, exclusiveMinimum: 0.1, exclusiveMaximum: 10}
+                cropHints:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [id, box]
+                    properties:
+                      id: {type: string}
+                      box: {$ref: "#/components/schemas/NormalizedCropBox"}
                 consent:
                   const: true
       responses:
@@ -280,6 +290,21 @@ components:
           maxItems: 3
           items: {type: string, minLength: 1, maxLength: 30}
         study: {$ref: "#/components/schemas/PhotoStudy"}
+        crop:
+          type: object
+          required: [name, reason, box]
+          properties:
+            name: {type: string, maxLength: 26}
+            reason: {type: string, maxLength: 155}
+            box: {$ref: "#/components/schemas/NormalizedCropBox"}
+    NormalizedCropBox:
+      type: object
+      required: [x, y, w, h]
+      properties:
+        x: {type: number, minimum: 0, maximum: 1}
+        y: {type: number, minimum: 0, maximum: 1}
+        w: {type: number, minimum: 0.25, maximum: 1}
+        h: {type: number, minimum: 0.25, maximum: 1}
     PhotoStudy:
       type: object
       required: [takeaway, camera, color, exercise]
